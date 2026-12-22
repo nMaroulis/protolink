@@ -12,6 +12,7 @@ const sidebars = {
         'whitepaper',
         'getting-started',
         'progressive-control',
+        'swarm',
         'subagents',
         'worker-execution',
         'application-runtime',

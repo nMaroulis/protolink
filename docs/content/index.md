@@ -98,6 +98,8 @@ ProtoLink provides a higher-level runtime that unifies client, server, transport
 - **Build agents quickly**  
   See [Getting Started](getting-started.md) and [Agents](agent.md) for the core concepts and basic setup.
 
+- **Build an agent swarm** with [named roles](swarm.md), then select a strategy, share findings, bound costs and connect named registry peers.
+
 - **Choose your transport**  
   Explore [Transports](transport.md) to switch between HTTP, SSE JSON-RPC streaming, WebSocket, gRPC and in-process runtime transports with minimal code changes.
 

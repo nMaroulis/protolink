@@ -190,6 +190,25 @@ response = await agent.invoke("Say hello", session_id="conversation-123")
 
 Calling `.sync` from an active event loop raises an actionable `RuntimeError` before a coroutine is created.
 
+### Work with a team
+
+Create a [swarm](swarm.md) from existing agents or from a mapping of names to
+role descriptions. The first member handles requests by default. Local members
+can discover each other and delegate without starting a server.
+
+```python
+from protolink import Swarm
+
+team = Swarm({"writer": "Draft the notice.", "editor": "Check for ambiguity."}, llm="mock")
+print([card.name for card in team.sync.discover(agent="writer")])  # ['editor']
+```
+
+The default mock returns fixed text. Run [`examples/swarm.py`](https://github.com/nMaroulis/protolink/blob/main/examples/swarm.py)
+to see a scripted model delegate work and use the result of a real Python tool.
+For multiple rounds, add `strategy="cooperative"` and run the offline
+[investigation example](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_investigation.py)
+to see workers share evidence and check one another's findings.
+
 ### Serve the agent over HTTP
 
 Install the HTTP extra with `uv add "protolink[http]"`, then create a service:

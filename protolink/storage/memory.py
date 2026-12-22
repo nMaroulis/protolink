@@ -2,12 +2,15 @@
 
 import heapq
 import time
+from collections.abc import Callable
+from copy import deepcopy
+from threading import RLock
 from typing import Any, ClassVar
 
-from protolink.storage.base import Storage
+from protolink.storage.base import AtomicStorage
 
 
-class InMemoryStorage(Storage):
+class InMemoryStorage(AtomicStorage):
     """In-memory storage implementation.
 
     A lightweight, dictionary-backed storage that lives entirely in RAM.
@@ -32,6 +35,8 @@ class InMemoryStorage(Storage):
     """
 
     # Class-level shared store, all InMemoryStorage instances see the same data unless a custom store is injected.
+    # Separate instances may point to the same dict, including custom stores.
+    _lock: ClassVar[RLock] = RLock()
     _global_store: ClassVar[dict[str, tuple[Any, float]]] = {}
     _global_ttl_heap: ClassVar[list[tuple[float, str]]] = []
 
@@ -64,10 +69,11 @@ class InMemoryStorage(Storage):
 
         Time: O(log N) due to heap insertion for TTL tracking.
         """
-        now = time.time()
-        self._store[self.namespace] = (data, now)
-        if self.ttl is not None:
-            heapq.heappush(self._ttl_heap, (now + self.ttl, self.namespace))
+        with self._lock:
+            now = time.time()
+            self._store[self.namespace] = (data, now)
+            if self.ttl is not None:
+                heapq.heappush(self._ttl_heap, (now + self.ttl, self.namespace))
 
     def load(self) -> Any:
         """Load data from memory.
@@ -78,24 +84,25 @@ class InMemoryStorage(Storage):
         Time: O(log N) if TTL is enabled, as access "touches" the entry and
               updates its expiration time in the heap.
         """
-        entry = self._store.get(self.namespace)
-        if entry is None:
-            return None
+        with self._lock:
+            entry = self._store.get(self.namespace)
+            if entry is None:
+                return None
 
-        data, timestamp = entry
+            data, timestamp = entry
 
-        # Check TTL expiration (lazy)
-        if self.ttl is not None and (time.time() - timestamp) > self.ttl:
-            del self._store[self.namespace]
-            return None
+            # Check TTL expiration (lazy)
+            if self.ttl is not None and (time.time() - timestamp) > self.ttl:
+                del self._store[self.namespace]
+                return None
 
-        # Touch: refresh timestamp on access and push new expiration to heap
-        now = time.time()
-        self._store[self.namespace] = (data, now)
-        if self.ttl is not None:
-            heapq.heappush(self._ttl_heap, (now + self.ttl, self.namespace))
+            # Touch: refresh timestamp on access and push new expiration to heap
+            now = time.time()
+            self._store[self.namespace] = (data, now)
+            if self.ttl is not None:
+                heapq.heappush(self._ttl_heap, (now + self.ttl, self.namespace))
 
-        return data
+            return data
 
     def update(self, data: Any) -> None:
         """Update existing data in memory.
@@ -109,12 +116,20 @@ class InMemoryStorage(Storage):
         """
         self.save(data)
 
+    def atomic_update(self, transform: Callable[[Any], Any]) -> Any:
+        """Update a copy under the shared lock and isolate it from later caller mutations."""
+        with self._lock:
+            updated = transform(deepcopy(self.load()))
+            self.save(deepcopy(updated))
+            return updated
+
     def delete(self) -> None:
         """Delete data from memory.
 
         Time: O(1)
         """
-        self._store.pop(self.namespace, None)
+        with self._lock:
+            self._store.pop(self.namespace, None)
 
     def cleanup_expired(self) -> int:
         """Remove all expired entries from the backing store using a min-heap.
@@ -128,23 +143,24 @@ class InMemoryStorage(Storage):
         Time: O(M log N) where M is the number of expired items.
         (Improved from O(N) linear scan).
         """
-        if not self._ttl_heap:
-            return 0
+        with self._lock:
+            if not self._ttl_heap:
+                return 0
 
-        now = time.time()
-        count = 0
+            now = time.time()
+            count = 0
 
-        while self._ttl_heap and self._ttl_heap[0][0] < now:
-            _, namespace = heapq.heappop(self._ttl_heap)
-            # Verify it's still in the store and actually expired (handles re-pushed entries)
-            entry = self._store.get(namespace)
-            if entry:
-                _, timestamp = entry
-                # If we have multiple entries in heap for the same namespace (due to touch/update),
-                # we only delete if the latest stored timestamp also indicates expiration.
-                effective_ttl = self.ttl
-                if effective_ttl is not None and (now - timestamp) > effective_ttl:
-                    del self._store[namespace]
-                    count += 1
+            while self._ttl_heap and self._ttl_heap[0][0] < now:
+                _, namespace = heapq.heappop(self._ttl_heap)
+                # Verify it's still in the store and actually expired (handles re-pushed entries)
+                entry = self._store.get(namespace)
+                if entry:
+                    _, timestamp = entry
+                    # If we have multiple entries in heap for the same namespace (due to touch/update),
+                    # we only delete if the latest stored timestamp also indicates expiration.
+                    effective_ttl = self.ttl
+                    if effective_ttl is not None and (now - timestamp) > effective_ttl:
+                        del self._store[namespace]
+                        count += 1
 
-        return count
+            return count

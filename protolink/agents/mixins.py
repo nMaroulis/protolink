@@ -2153,7 +2153,9 @@ class AgentSerializationMixin(_AgentMixinBase):
         data["card"]["capabilities"]["supports_inference"] = self._inference_support_override
         if self.subagents:
             data["subagents"] = [{"name": name, "reconnect_required": True} for name in self.subagents]
-        if self.subagents or self.subagent_limits.background:
+        # A swarm distinguishes explicit root limits from ordinary Agent defaults,
+        # even when this Agent has no private children at serialization time.
+        if self._explicit_subagent_limits:
             data["subagent_limits"] = asdict(self.subagent_limits)
         if self.durability is not None:
             if isinstance(self.durability, SQLiteDurableStore):

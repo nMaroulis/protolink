@@ -273,6 +273,7 @@ class Agent(
         self.execution_version = execution_version
         if subagent_limits is not None and not isinstance(subagent_limits, SubagentLimits):
             raise TypeError("subagent_limits must be a SubagentLimits instance")
+        self._explicit_subagent_limits = subagent_limits is not None
         self.subagent_limits = subagent_limits or SubagentLimits()
         self.subagents: dict[str, Agent] = {}
         self._subagent_runs: dict[str, Any] = {}

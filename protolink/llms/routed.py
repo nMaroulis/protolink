@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 from protolink.llms.base import LLM
 from protolink.llms.history import ConversationHistory
+from protolink.llms.metrics import LLMModelProfile
 from protolink.llms.serialization import json_history_default
 
 
@@ -97,6 +98,10 @@ class RoutedLLM(LLM):
         super().__setstate__(state)
         default_key = next(iter(self.models))
         self._selected = ContextVar(f"protolink_route_{id(self)}", default=default_key)
+
+    def _attempt_profile(self) -> LLMModelProfile | None:
+        """Use each candidate's prices, falling back to an explicit router profile."""
+        return self.models[self._selected.get()].metrics_profile or self.metrics_profile
 
     def call(self, history: ConversationHistory) -> str:
         """Generate plain action text through the selected adapter, with copied history."""

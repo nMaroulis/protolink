@@ -15,6 +15,7 @@ from protolink.core.actions import RunAction
 from protolink.core.budget import BudgetEnforcer, BudgetUsage
 from protolink.core.handoff import RunHandoff
 from protolink.core.run_context import RunContext
+from protolink.core.swarm_budget import current_swarm_budget
 from protolink.core.task import Task, TaskState
 from protolink.core.tool_errors import ToolRejectedError
 from protolink.llms.history import ConversationHistory
@@ -106,9 +107,10 @@ def configuration_fingerprint(agent: Any) -> str:
     Callback implementation changes cannot be inferred; applications supply an
     explicit ``execution_version`` when changing tool code or dependencies.
     """
+    from protolink.agents._roster import current_roster
     from protolink.agents.worker_tools import WorkerTool
 
-    payload = {
+    payload: dict[str, Any] = {
         "agent": agent.card.name,
         "execution_version": agent.execution_version,
         "provider": getattr(agent.llm, "provider", None),
@@ -149,6 +151,21 @@ def configuration_fingerprint(agent: Any) -> str:
         "context_policy": agent.context_policy.to_dict() if agent.context_policy is not None else None,
         "hooks": [{stage: callback is not None for stage, callback in vars(hook).items()} for hook in agent.hooks],
     }
+    if aggregate := current_swarm_budget():
+        payload["swarm_budget"] = vars(aggregate.budget)
+    roster = current_roster(agent)
+    if roster is not None:
+        payload["swarm"] = {
+            "local": list(roster.local),
+            "remote": list(roster.remote),
+            "limits": vars(roster.limits),
+        }
+        if roster.collaboration is not None:
+            payload["swarm"]["collaboration"] = {
+                "tasks": roster.collaboration.tasks,
+                "memory": roster.collaboration.memory.conflict_resolution,
+                "session": roster.collaboration.session,
+            }
     return hashlib.sha256(json.dumps(_json(payload), sort_keys=True).encode()).hexdigest()
 
 
@@ -215,6 +232,8 @@ class DurableRun:
                 task.metadata.pop("error", None)
             if self.parent is None:
                 budget.restore_usage(BudgetUsage.from_dict(self.data.get("usage")))
+                if aggregate := current_swarm_budget():
+                    aggregate._restore(self.context.run_id, self.data.get("swarm_usage"))
             response = _response.get()
             if response is not None and response[0] == self.context.run_id:
                 self.respond(response[1])
@@ -233,6 +252,8 @@ class DurableRun:
         self.data["task"] = self.task.to_dict()
         self.budget.evaluate()
         self.data["usage"] = self.budget.usage.to_dict()
+        if self.parent is None and (aggregate := current_swarm_budget()):
+            self.data["swarm_usage"] = aggregate.usage.to_dict()
         if status is not None:
             self.status = status
         # Commit shared counters before a child records a cursor that skips a

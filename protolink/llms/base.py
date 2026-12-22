@@ -78,7 +78,7 @@ import json
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import wraps
@@ -101,6 +101,7 @@ from protolink.core.policy import (
     ApprovalRequiredError,
 )
 from protolink.core.run_context import RunContext
+from protolink.core.swarm_budget import current_swarm_budget
 from protolink.core.tool_errors import ToolCorrectionLimitError, ToolRejectedError
 from protolink.llms.actions import (
     AgentCallAction,
@@ -671,16 +672,17 @@ class LLM(ABC):
     ) -> LLM:
         """Configure optional LLM budget metrics for this model.
 
-        Metrics are purely observational. They do not change prompt generation, provider request payloads, retry
-        behavior, or model responses. When an ``event_callback`` or telemetry backend is attached, Protolink emits
+        With an explicit ``SwarmBudget(max_cost=...)``, the runtime uses these prices
+        to check each attempt, even if metric events are disabled. Otherwise prices
+        are observational. When an ``event_callback`` or telemetry backend is attached, Protolink emits
         per-call latency, usage, context-pressure and cost events. Provider token usage is preferred when available;
         otherwise Protolink uses local estimates.
 
         Args:
             profile: Optional ``LLMModelProfile`` or dictionary. Pass this when you already have model budget metadata.
             context_window: Total context-window size in tokens. Used to compute ``context.used_percent``.
-            input_cost_per_million: Input-token price per one million tokens. Used only for estimated cost metadata.
-            output_cost_per_million: Output-token price per one million tokens. Used only for estimated cost metadata.
+            input_cost_per_million: Input-token price per one million tokens.
+            output_cost_per_million: Output-token price per one million tokens.
             currency: Currency code for cost estimates. Defaults to ``"USD"``.
             enabled: Whether to emit metrics when an observer is attached.
 
@@ -709,6 +711,10 @@ class LLM(ABC):
     def metrics_profile(self) -> LLMModelProfile | None:
         """Return the optional model profile used for context/cost metrics."""
         return self._metrics_profile
+
+    def _attempt_profile(self) -> LLMModelProfile | None:
+        """Resolve the selected adapter's profile after routing each model attempt."""
+        return self.metrics_profile
 
     def compact_history(
         self,
@@ -1139,6 +1145,7 @@ class LLM(ABC):
                 raise DurableExecutionError("Cooperative inference handoffs require checkpointed Agent execution")
         saved_loop = durable.loop_state() if durable is not None else None
         active_budget_enforcer = budget_enforcer or BudgetEnforcer(active_context, policy=budget_policy)
+        aggregate = current_swarm_budget()
         if saved_loop is not None:
             self.history.replace(saved_loop["history"])
         else:
@@ -1219,6 +1226,16 @@ class LLM(ABC):
             return authorization
 
         metrics_active = self.metrics_enabled and event_callback is not None and event_metrics is not False
+        needs_call_metrics = metrics_active or active_budget_enforcer.has_output_token_limit or aggregate is not None
+
+        async def record_call_usage(metrics: LLMCallMetrics, tokens: int, profile: LLMModelProfile | None) -> None:
+            """Settle an attempt before yielding to observers or admitting further effects."""
+            denial = aggregate._settle(tokens, profile, metrics.usage) if aggregate is not None else None
+            if metrics_active:
+                await emit({"type": "llm_call_metrics", **metrics.to_dict()})
+            if denial is not None:
+                await enforce_budget(denial)
+            await enforce_budget(active_budget_enforcer.record_output_tokens(metrics.usage.output_tokens))
 
         def checkpoint_ready() -> None:
             if durable is not None:
@@ -1435,11 +1452,13 @@ class LLM(ABC):
                 )
                 manifest_payload = manifest.to_dict()
                 await emit({"type": "context_prepared", "step": steps, "manifest": manifest_payload})
-                await enforce_budget(
-                    active_budget_enforcer.check_llm_call(input_tokens=manifest.total_estimated_tokens)
-                )
-
-                checkpoint_ready()
+                # Aggregate admission must wait for the model slot and for
+                # routing to select the applicable price, even on attempt one.
+                if aggregate is None:
+                    await enforce_budget(
+                        active_budget_enforcer.check_llm_call(input_tokens=manifest.total_estimated_tokens)
+                    )
+                    checkpoint_ready()
 
                 if metrics_active:
                     context_usage: LLMContextUsage = context_usage_from_tokens(
@@ -1462,6 +1481,7 @@ class LLM(ABC):
                 # Step 1: Ask the LLM adapter for one typed action
                 # ─────────────────────────────────────────────────────────────────
                 attempt_count = 0
+                attempt_profile = self.metrics_profile
                 stream_state = {"output_exposed": False}
 
                 async def before_llm_attempt(
@@ -1470,10 +1490,13 @@ class LLM(ABC):
                     input_tokens: int = manifest.total_estimated_tokens,
                     current_manifest: dict[str, Any] = manifest_payload,
                 ) -> None:
-                    nonlocal attempt_count
+                    nonlocal attempt_count, attempt_profile
                     if cancellation_token is not None:
                         cancellation_token.raise_if_cancelled()
-                    if attempt > 1:
+                    if aggregate is not None:
+                        attempt_profile = self._attempt_profile()
+                        await enforce_budget(aggregate._reserve(input_tokens, attempt_profile, active_budget_enforcer))
+                    elif attempt > 1:
                         await enforce_budget(active_budget_enforcer.evaluate())
                         await enforce_budget(active_budget_enforcer.check_llm_call(input_tokens=input_tokens))
                     attempt_count = attempt
@@ -1553,9 +1576,6 @@ class LLM(ABC):
                     response_metadata = dict(action_result.metadata if action_result is not None else {})
                     response_metadata["attempts"] = attempt_count
                     response_metadata["retry_attempts"] = max(attempt_count - 1, 0)
-                    needs_call_metrics = (
-                        metrics_active or active_budget_enforcer.has_output_token_limit
-                    ) and action_result is not None
                     if needs_call_metrics and action_result is not None:
                         call_metrics = build_call_metrics(
                             step=steps,
@@ -1564,18 +1584,13 @@ class LLM(ABC):
                             latency_ms=latency_ms,
                             input_value=self.history,
                             output_value=action_result.raw_response,
-                            profile=self.metrics_profile,
+                            profile=attempt_profile,
                             provider_usage=response_metadata.get("usage"),
                             streaming=streaming,
                             native=action_result.native,
                         )
-                        metrics_payload = call_metrics.to_dict()
-                        response_metadata["metrics"] = metrics_payload
-                        if metrics_active:
-                            await emit({"type": "llm_call_metrics", **metrics_payload})
-                        await enforce_budget(
-                            active_budget_enforcer.record_output_tokens(call_metrics.usage.output_tokens)
-                        )
+                        response_metadata["metrics"] = call_metrics.to_dict()
+                        await record_call_usage(call_metrics, manifest.total_estimated_tokens, attempt_profile)
                     await emit(
                         {
                             "type": "llm_call_completed",
@@ -1609,7 +1624,7 @@ class LLM(ABC):
                     action_error = e
                     if isinstance(e, ActionParseError) and e.raw_response is not None:
                         raw_response = e.raw_response
-                        if metrics_active or active_budget_enforcer.has_output_token_limit:
+                        if needs_call_metrics:
                             failed_metrics = build_call_metrics(
                                 step=steps,
                                 provider=str(getattr(self, "provider", "")) or None,
@@ -1617,16 +1632,12 @@ class LLM(ABC):
                                 latency_ms=round((perf_counter() - call_started_at) * 1000, 3),
                                 input_value=self.history,
                                 output_value=raw_response,
-                                profile=self.metrics_profile,
+                                profile=attempt_profile,
                                 provider_usage=e.metadata.get("usage"),
                                 streaming=streaming,
                                 native=self.uses_native_action_prompt,
                             )
-                            if metrics_active:
-                                await emit({"type": "llm_call_metrics", **failed_metrics.to_dict()})
-                            await enforce_budget(
-                                active_budget_enforcer.record_output_tokens(failed_metrics.usage.output_tokens)
-                            )
+                            await record_call_usage(failed_metrics, manifest.total_estimated_tokens, attempt_profile)
                 except BudgetExceededError:
                     raise
                 except Exception as e:
@@ -2299,23 +2310,29 @@ class LLM(ABC):
         before_attempt = kwargs.pop("_before_attempt", None)
         on_retry = kwargs.pop("_on_retry", None)
         retry_predicate = kwargs.pop("_retry_predicate", None)
+        aggregate = current_swarm_budget()
+        slots = aggregate._slots if aggregate is not None else None
         last_exception: Exception | None = None
 
         for attempt in range(max_retries + 1):
             try:
-                if before_attempt is not None:
-                    hook_result = before_attempt(attempt + 1)
-                    if inspect.isawaitable(hook_result):
-                        await hook_result
-                # Synchronous provider SDKs must not block other agent requests.
-                # Worker context propagation preserves request-local history,
-                # model settings and private application dependencies.
-                from protolink.core.workers import run_sync
+                # Release before a backoff, tool or delegation so a parent
+                # never waits for a child while holding the final slot.
+                async with slots if slots is not None else nullcontext():
+                    if before_attempt is not None:
+                        hook_result = before_attempt(attempt + 1)
+                        if inspect.isawaitable(hook_result):
+                            await hook_result
+                    # Preserve request-local history and private dependencies
+                    # while running synchronous provider SDKs off the event loop.
+                    from protolink.core.workers import run_sync
 
-                result = fn(*args, **kwargs) if inspect.iscoroutinefunction(fn) else await run_sync(fn, *args, **kwargs)
-                if inspect.isawaitable(result):
-                    return await result
-                return result
+                    result = (
+                        fn(*args, **kwargs) if inspect.iscoroutinefunction(fn) else await run_sync(fn, *args, **kwargs)
+                    )
+                    if inspect.isawaitable(result):
+                        return await result
+                    return result
             except Exception as e:
                 last_exception = e
 
@@ -2359,6 +2376,9 @@ class LLM(ABC):
         Returns:
             True if the error is transient and the call should be retried.
         """
+        # A limit such as 500 tokens is not an HTTP error.
+        if isinstance(exc, BudgetExceededError):
+            return False
         # Check common direct and response-wrapped HTTP status fields used by
         # provider SDKs (OpenAI, Anthropic, httpx2, requests and compatibles).
         response = getattr(exc, "response", None)

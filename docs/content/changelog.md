@@ -34,6 +34,51 @@ uv add --upgrade protolink
 
 # Release Notes
 
+## [0.8.5] - 2026-12-22
+
+:::note Release Summary
+
+ProtoLink 0.8.5 introduces [agent swarms](swarm.md). Start with a few named roles and
+one model, then give individual agents their own tools, models and policies as needed.
+Agents can share findings, divide work and check each other's results within a team
+budget. Local swarms run with the base package and need no server.
+
+:::
+
+### Added
+
+- `Swarm` accepts role descriptions, existing `Agent` objects or a mix of both.
+  Ask the leader for one answer with `invoke()` or `invoke_typed()`, or compare
+  individual results in selection order with `broadcast()`.
+- Five [coordination strategies](swarm.md#choose-how-the-team-works).
+  Choose `hierarchical` for model-directed delegation, `parallel` for a combined
+  answer, `cooperative` for follow-ups on new findings, `competitive` for ranked
+  proposals or `reviewer` for bounded draft and revision cycles.
+- [Discovery and routing](swarm.md#choose-who-can-talk-to-whom) by name, skill and
+  tag. Restrict who can consult whom and which registry peers are available.
+  ProtoLink checks registry names again before dispatch and rejects ambiguous matches.
+- [SharedMemory](swarm.md#share-findings) records findings, authors, evidence and
+  version history by session. [TaskBoard](swarm.md#distribute-work) lets workers
+  claim assignments atomically and rejects stale results after reassignment.
+  Both work independently of `Swarm` and support SQLite persistence.
+- [SwarmBudget](swarm.md#set-a-budget-for-the-whole-team) limits total tokens,
+  model cost, elapsed time and concurrency across local calls and broadcast
+  workers. Per-run limits still apply. Remote services enforce their own budgets.
+- `run_task()` and `start_run()` preserve supervised delegation, inherited policies,
+  live events and cancellation. Use `swarm.bind()` with an existing `AgentGroup`
+  or to resume a durable run with its original routes.
+- Scoped `AtomicStorage` updates for in-memory and SQLite adapters. Built-in
+  storage tools now preserve concurrent writes to different keys.
+- Offline examples for [cooperative investigation](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_investigation.py),
+  [invoice matching](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_invoices.py),
+  [local collaboration](https://github.com/nMaroulis/protolink/blob/main/examples/swarm.py)
+  and [registry delegation](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_registry.py).
+
+### Fixed
+
+- Concurrent calls sharing a `MockLLM` now see only the agents advertised in
+  their own request's system message.
+
 ## [0.8.4] - 2026-11-07
 
 :::note Latest Release

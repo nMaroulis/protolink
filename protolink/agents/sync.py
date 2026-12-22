@@ -19,6 +19,13 @@ ResultT = TypeVar("ResultT")
 
 
 def _run_sync(method: Callable[..., Coroutine[Any, Any, ResultT]], /, *args: Any, **kwargs: Any) -> ResultT:
+    """Run a method from the blocking Agent facade."""
+    return _run_sync_for("agent", method, *args, **kwargs)
+
+
+def _run_sync_for(
+    owner: str, method: Callable[..., Coroutine[Any, Any, ResultT]], /, *args: Any, **kwargs: Any
+) -> ResultT:
     """Run a bound async method without creating a coroutine in an active loop."""
     try:
         asyncio.get_running_loop()
@@ -27,7 +34,7 @@ def _run_sync(method: Callable[..., Coroutine[Any, Any, ResultT]], /, *args: Any
     else:
         name = getattr(method, "__name__", "method")
         raise RuntimeError(
-            f"agent.sync.{name}() cannot run inside an active event loop. Use await agent.{name}(...) instead."
+            f"{owner}.sync.{name}() cannot run inside an active event loop. Use await {owner}.{name}(...) instead."
         )
     return asyncio.run(method(*args, **kwargs))
 

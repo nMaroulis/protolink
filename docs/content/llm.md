@@ -638,9 +638,11 @@ This is especially useful for CLIs, dashboards and budget-aware agents that want
 
 ### Run-budget enforcement
 
-Model profiles are observational metadata. Run budgets are the separate enforcement mechanism.
+By default model prices are observational. If you set a cost limit on a
+[SwarmBudget](swarm.md#set-a-budget-for-the-whole-team), both per-million
+prices are required in the budget currency, even when metric events are disabled.
 
-If a `RunContext` carries a `RunBudget`, `LLM.infer()` enforces it through the default `BudgetEnforcer`. When an Agent executes a task, one task-local enforcer is shared by every infer part and explicit tool-call part, so counters do not reset between parts. A nested task gets its own scope and direct `LLM.infer()` calls still create an independent enforcer unless the advanced caller supplies `budget_enforcer=` explicitly.
+If a `RunContext` carries a `RunBudget`, `LLM.infer()` enforces it through the default `BudgetEnforcer`. When an Agent executes a task, one task-local enforcer is shared by every infer part and explicit tool-call part, so counters do not reset between parts. Supervised local children inherit the root enforcer. Independent tasks get a fresh enforcer. Direct `LLM.infer()` calls accept an explicit `budget_enforcer=` and honor an active aggregate budget.
 
 Pre-call limits such as `max_llm_calls` and `max_input_tokens` are checked before every physical provider attempt, including transient retries. `max_tool_calls` applies before explicit and model-selected tools execute; `max_output_tokens` is checked after provider usage or local estimates are available. Provider runtime is checked again after each request, including a final response. A tool or delegated call can already have committed a side effect when it returns, so ProtoLink records and injects that result before cancellation or runtime enforcement stops the next step. Warnings appear as `budget_warning` events and hard denials appear as `budget_exceeded` events.
 
@@ -2102,7 +2104,7 @@ print(report.to_dict())
   source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L629"
 >
 
-Attach application-owned model limits and prices used for observational inference metrics.
+Attach application-owned model limits and prices for inference metrics and optional aggregate cost enforcement.
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="LLM configure metrics parameters">

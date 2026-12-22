@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from protolink.agents._roster import local_agents
 from protolink.core.durable import RunInterrupted, _json, configuration_fingerprint, resume_response
 from protolink.core.task import Task, TaskState
 from protolink.storage.durable import SCHEMA_VERSION, CheckpointMismatchError, DurableExecutionError
@@ -138,7 +139,7 @@ class AgentDurableMixin(_AgentMixinBase):
             ] == configuration_fingerprint(candidate):
                 owner = candidate
                 break
-            candidates.extend(candidate.subagents.values())
+            candidates.extend(local_agents(candidate).values())
         if owner is None:
             raise CheckpointMismatchError("Checkpoint is outside this configured local agent tree")
         encoded = _json(result)

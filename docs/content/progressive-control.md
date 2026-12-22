@@ -63,6 +63,9 @@ require changing tools; changing a model does not require changing task handling
 | Task creation | `Task.create_infer("Hello")` | Add run controls or compose messages and parts |
 | Task reading | `task.get_output()` | Inspect `get_last_part()`, messages, artifacts and state |
 | Execution | `await agent.invoke("Hello")` | Use `start_run(...)` or `run_task(task)` |
+| [Swarms](swarm.md) | `Swarm({"writer": "Draft.", "editor": "Review."}, llm="mock")` | Supply configured agents, directed routes, strategies, child limits and named registry peers |
+| [Shared work](swarm.md#share-findings) | `strategy="cooperative"` | Use `SharedMemory` with SQLite, versioned task claims and a named verifier |
+| [Team limits](swarm.md#set-a-budget-for-the-whole-team) | `SwarmBudget(max_total_tokens=20_000)` | Add cost, time and concurrency limits, inspect aggregate usage and combine with per-run budgets |
 | Flows | `await Pipeline([a, b]).invoke("Hello")` | Use `execute(task)` or a custom `Graph` |
 
 ### Agent cards and transports

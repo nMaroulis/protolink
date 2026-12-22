@@ -2,6 +2,9 @@
 
 Give an agent a few specialists. ProtoLink runs each specialist as an owned child with its own task and conversation, then returns its result to the parent. No server or registry is needed.
 
+For a team where different members can lead or consult one another, use a
+[swarm](swarm.md). Local swarm calls use the same child supervision described here.
+
 ```python
 from protolink import Agent
 

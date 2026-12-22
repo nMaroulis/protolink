@@ -2,13 +2,14 @@
 
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from typing import Any
 
-from protolink.storage.base import Storage
+from protolink.storage.base import AtomicStorage
 
 
-class SQLiteStorage(Storage):
+class SQLiteStorage(AtomicStorage):
     """SQLite-based storage implementation.
 
     Stores data as JSON in a SQLite database. Each instance is bound to a specific
@@ -50,18 +51,20 @@ class SQLiteStorage(Storage):
             )
             conn.commit()
 
-    def save(self, data: Any) -> None:
-        """Saves data to the storage.
+    def _write(self, conn: sqlite3.Connection, data: Any) -> None:
+        conn.execute(
+            f"INSERT OR REPLACE INTO {self.table_name} (key, value) VALUES (?, ?)",
+            (self.namespace, json.dumps(data)),
+        )
 
-        Data is serialized to JSON before storage.
-        """
-        serialized_data = json.dumps(data)
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            conn.execute(
-                f"INSERT OR REPLACE INTO {self.table_name} (key, value) VALUES (?, ?)",
-                (self.namespace, serialized_data),
-            )
-            conn.commit()
+    def _read(self, conn: sqlite3.Connection) -> Any:
+        row = conn.execute(f"SELECT value FROM {self.table_name} WHERE key = ?", (self.namespace,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save(self, data: Any) -> None:
+        """Store the namespace value as JSON."""
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            self._write(conn, data)
 
     def load(self) -> Any:
         """Loads data from the storage.
@@ -70,11 +73,19 @@ class SQLiteStorage(Storage):
             The loaded data deserialized from JSON, or None if not found.
         """
         with closing(sqlite3.connect(self.db_path)) as conn:
-            cursor = conn.execute(f"SELECT value FROM {self.table_name} WHERE key = ?", (self.namespace,))
-            row = cursor.fetchone()
-            if row:
-                return json.loads(row[0])
-            return None
+            return self._read(conn)
+
+    def atomic_update(self, transform: Callable[[Any], Any]) -> Any:
+        """Reserve the writer before reading, rolling back if the update fails.
+
+        The transaction covers other connections to this database, including
+        other processes. Keep the synchronous callback short.
+        """
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            updated = transform(self._read(conn))
+            self._write(conn, updated)
+            return updated
 
     def update(self, data: Any) -> None:
         """Updates existing data in the storage.

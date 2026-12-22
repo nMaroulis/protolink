@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from unittest.mock import Mock
 
 import httpx2
 import pytest
@@ -14,7 +15,7 @@ from protolink import (
     ResourceConflictError,
     StorageCheckpointStore,
 )
-from protolink.storage import InMemoryStorage, SQLiteStorage
+from protolink.storage import InMemoryStorage, SQLiteStorage, Storage
 from protolink.tools import filesystem_tools, http_tool, storage_tools
 
 
@@ -141,6 +142,21 @@ async def test_storage_crud_detached_values_and_namespace_isolation(tmp_path, pe
     if persistent:
         assert SQLiteStorage(str(tmp_path / "data.db"), namespace="other").load() is None
         assert SQLiteStorage(str(tmp_path / "data.db"), namespace="tools").load() == store.load()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("atomic", [False, True])
+async def test_storage_mutations_use_atomic_adapters_and_support_basic_storage(atomic):
+    store = memory()
+    store.atomic_update = Mock(wraps=store.atomic_update)
+    adapter = store if atomic else Mock(spec_set=Storage, wraps=store)
+    a = agent(*storage_tools(adapter, allow_write=True))
+    assert not (await a.call_tool("delete_value", key="missing"))["deleted"]
+    assert store.load() is None
+    assert (await a.call_tool("set_value", key="a", value=1))["created"]
+    assert (await a.call_tool("delete_value", key="a"))["deleted"]
+    assert store.load() == {}
+    assert store.atomic_update.call_count == (3 if atomic else 0)
 
 
 @pytest.mark.asyncio

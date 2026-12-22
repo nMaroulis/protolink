@@ -242,6 +242,13 @@ class BudgetEnforcer:
         return self._evaluate_candidate(self.usage, commit=False)
 
     def _evaluate_candidate(self, candidate: BudgetUsage, *, commit: bool) -> BudgetDecision:
+        # Another branch can exhaust the local aggregate while this one
+        # waits for a tool, approval, model slot or delegated result.
+        from protolink.core.swarm_budget import current_swarm_budget
+
+        aggregate = current_swarm_budget()
+        if aggregate is not None and (denied := aggregate._check()) is not None:
+            return denied
         candidate = self._usage_with_runtime(candidate)
         decision = self.policy.evaluate(self.budget, candidate)
         if decision.allowed and commit:
