@@ -21,11 +21,12 @@ def test_release_versions_match() -> None:
     assert re.search(rf"^## \[{re.escape(__version__)}\] - .+$", changelog, re.MULTILINE)
 
 
-def test_ruff_version_matches_precommit() -> None:
+def test_tool_versions_match_test_extra_and_precommit() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    requirements = project["dependency-groups"]["lint"]
-    ruff = next(requirement for requirement in requirements if requirement.startswith("ruff=="))
-    version = ruff.removeprefix("ruff==")
-
-    assert f"rev: v{version}" in (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
-    assert ruff in project["project"]["optional-dependencies"]["test"]
+    for tool, group in (("ruff", "lint"), ("ty", "typing")):
+        requirements = project["dependency-groups"][group]
+        pin = next(requirement for requirement in requirements if requirement.startswith(f"{tool}=="))
+        assert pin in project["project"]["optional-dependencies"]["test"]
+        if tool == "ruff":
+            version = pin.removeprefix("ruff==")
+            assert f"rev: v{version}" in (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")

@@ -109,8 +109,8 @@ test = [
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=5.0.0",
     "pytest-mock>=3.14.1",
-    "ruff==0.17.0",
-    "ty==0.0.87",
+    "ruff==0.17.8",
+    "ty==1.5.0",
     "pre-commit>=4.4.0",
     "protolink[grpc]", # For testing gRPC transport
     "protolink[http]", # For testing HTTP transport
@@ -152,8 +152,8 @@ sdk-test = [
     {include-group = "test"},
     "protolink[openai,anthropic,gemini,huggingface,metrics]",
 ]
-lint = ["ruff==0.17.0"]
-typing = ["ty==0.0.87", "protolink[grpc,http,documents,mcp,yaml,telemetry]"]
+lint = ["ruff==0.17.8"]
+typing = ["ty==1.5.0", "protolink[grpc,http,documents,mcp,yaml,telemetry]"]
 build = ["protolink[build]"]
 dev = [
     {include-group = "test"},
@@ -176,7 +176,7 @@ exclude = ["build", "tests"]
 [tool.ty.rules]
 unresolved-reference = "error"
 invalid-assignment = "error"
-invalid-return-type = "error"
+invalid-explicit-return = "error"
 missing-argument = "error"
 possibly-unresolved-reference = "warn"
 

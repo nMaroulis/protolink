@@ -146,7 +146,23 @@ This project follows **PEP 604**. Please use the `X | Y` union type syntax (e.g.
 Protolink uses **ty** for type checking. Run type checks with:
 
 ```bash
-ty check protolink
+uv run --locked ty check protolink
+```
+
+### Upgrading Ruff and ty
+
+Exact pins keep local checks, CI and the published `test` extra consistent.
+To upgrade, edit both copies of each pin in `pyproject.toml` (the `test` extra
+and the `lint` or `typing` group). Update the Ruff hook's `rev` in
+`.pre-commit-config.yaml` to the matching `vX.Y.Z` tag. A lockfile refresh
+alone cannot move past an exact pin.
+
+```bash
+uv lock --upgrade-package ruff --upgrade-package ty
+uv sync --locked --inexact
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync ty check protolink
 ```
 
 ---

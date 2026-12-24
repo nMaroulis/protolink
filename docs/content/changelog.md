@@ -84,6 +84,7 @@ budget. Local swarms run with the base package and need no server.
   from the caller's swarm, including during streaming.
 - Malformed model responses containing text like `500` go through normal
   correction and usage accounting without triggering a transport retry.
+- Updated `ty`  and `ruff` to latest versions.
 
 ## [0.8.4] - 2026-11-07
 
