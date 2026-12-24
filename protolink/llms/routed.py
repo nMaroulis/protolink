@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, ClassVar
 
+from protolink.llms._connection import connection_config
 from protolink.llms.base import LLM
 from protolink.llms.history import ConversationHistory
 from protolink.llms.metrics import LLMModelProfile
@@ -66,6 +67,7 @@ class RoutedLLM(LLM):
 
         def contract(model: LLM) -> dict[str, Any]:
             settings = {
+                **connection_config(model),
                 "parameters": model.model_params,
                 "reasoning": model._reasoning,
                 "base_url": getattr(model, "base_url", None),
@@ -159,6 +161,10 @@ class RoutedLLM(LLM):
             finally:
                 self._selected.reset(token)
         raise RuntimeError("No routing candidate produced a response")
+
+    @property
+    def _defer_validation(self) -> bool:
+        return any(getattr(model, "_defer_validation", False) for model in self.models.values())
 
     def validate_connection(self) -> bool:
         """Explicitly validate every configured adapter; construction makes no calls."""

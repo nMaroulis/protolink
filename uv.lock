@@ -169,6 +169,35 @@ wheels = [
 ]
 
 [[package]]
+name = "azure-core"
+version = "1.41.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "requests" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a6/f3/b416179e408990df5db0d516283022dde0f5d0111d98c1a848e41853e81c/azure_core-1.41.0.tar.gz", hash = "sha256:f46ff5dfcd230f25cf1c19e8a34b8dc08a337b2503e268bb600a16c00db8ad5a", size = 381042, upload-time = "2026-05-07T23:30:54.302Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5b/db/325c6d7312d2200251c52323878281045aaffcb5586612296484e4280eaa/azure_core-1.41.0-py3-none-any.whl", hash = "sha256:522b4011e8180b1a3dcd2024396a4e7fe9ac37fb8597db47163d230b5efe892d", size = 220920, upload-time = "2026-05-07T23:30:56.357Z" },
+]
+
+[[package]]
+name = "azure-identity"
+version = "1.27.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "azure-core" },
+    { name = "cryptography" },
+    { name = "msal" },
+    { name = "msal-extensions" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d9/39/c0fe0bf8ebcae3dfbd2490718a0a427b5c625f6b81dadad022c38a2f0cc7/azure_identity-1.27.1.tar.gz", hash = "sha256:27f2bab0b12b159128ea9d8c3b4afeb4b15254f042d8935f031f953b27454e23", size = 335193, upload-time = "2026-12-01T18:06:44.605Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/63/d9/30dc4648e8655a1c8bc8961f03e26bb486970a87feb48e8fff0e63630deb/azure_identity-1.27.1-py3-none-any.whl", hash = "sha256:a6b87817ee08c59e79bc082698b247ab26ee9db368322437acb623fb29b21b13", size = 204086, upload-time = "2026-12-01T18:06:46.773Z" },
+]
+
+[[package]]
 name = "babel"
 version = "2.18.0"
 source = { registry = "https://pypi.org/simple" }
@@ -224,6 +253,34 @@ wheels = [
 [package.optional-dependencies]
 css = [
     { name = "tinycss2" },
+]
+
+[[package]]
+name = "boto3"
+version = "1.45.8"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "botocore" },
+    { name = "jmespath" },
+    { name = "s3transfer" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c3/d0/c29821a6eef35c87803e4932df3d7f10865933a15b3abdf1ff1d5aa80209/boto3-1.45.8.tar.gz", hash = "sha256:0e86307c47e7306b8625554d3c611e5a13024864c7bca670dd25211f20977b22", size = 113996, upload-time = "2026-12-23T20:24:36.05Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/59/da/6d31c04e98e91797e29415fd1379e68b83f9c2d38ad26ed633af84658507/boto3-1.45.8-py3-none-any.whl", hash = "sha256:a431015e3ceb770c82c8742c43ab0371045576f36931ed9701698602d20dd974", size = 140982, upload-time = "2026-12-23T20:24:34.588Z" },
+]
+
+[[package]]
+name = "botocore"
+version = "1.45.8"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "jmespath" },
+    { name = "python-dateutil" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/01/7a/5d948bf99a02c7a0a0642b8d57c797dbf356c14e5621cba81e66f1b141df/botocore-1.45.8.tar.gz", hash = "sha256:af24fc2f48b7219ebf327d277c0f1be9bced28151f8a3635e98a5c3c8f4f48b6", size = 18059106, upload-time = "2026-12-23T20:24:31.463Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c1/dd/3afb304bf07b478ba4a4219b28214516d63ff5890e8148945a262a397391/botocore-1.45.8-py3-none-any.whl", hash = "sha256:5f17347946d1d13293c2ffba1b8c3ea614adf7a1e55f15190db1325527f05464", size = 17748074, upload-time = "2026-12-23T20:24:28.874Z" },
 ]
 
 [[package]]
@@ -1449,6 +1506,15 @@ wheels = [
 ]
 
 [[package]]
+name = "jmespath"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/59/322338183ecda247fb5d1763a6cbe46eff7222eaeebafd9fa65d4bf5cb11/jmespath-1.1.0.tar.gz", hash = "sha256:472c87d80f36026ae83c6ddd0f1d05d4e510134ed462851fd5f754c8c3cbb88d", size = 27377, upload-time = "2026-01-22T16:35:26.279Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/14/2f/967ba146e6d58cf6a652da73885f52fc68001525b4197effc174321d70b4/jmespath-1.1.0-py3-none-any.whl", hash = "sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64", size = 20419, upload-time = "2026-01-22T16:35:24.919Z" },
+]
+
+[[package]]
 name = "json5"
 version = "0.17.3"
 source = { registry = "https://pypi.org/simple" }
@@ -2155,6 +2221,32 @@ wheels = [
 ]
 
 [[package]]
+name = "msal"
+version = "1.40.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "pyjwt", extra = ["crypto"] },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/21/9b/7c34f85a1a78d47789af7005597f7ab711e1ec8fc0bc5f0e2ddf3c5a2ad5/msal-1.40.0.tar.gz", hash = "sha256:333d1bd95a4cf81034b187b96077db46d7e501a2e4eb3ccad10e3d842ea92b8b", size = 238048, upload-time = "2026-12-09T18:49:35.084Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/69/aa/2f2776e660616478eb381988be8b401cce9fc2847d0cb192118298a2ef90/msal-1.40.0-py3-none-any.whl", hash = "sha256:1ba3f419ef75ae01a5367ef4c582bbfc2ee89997446ade053cb2da74aaa58760", size = 137626, upload-time = "2026-12-09T18:49:36.647Z" },
+]
+
+[[package]]
+name = "msal-extensions"
+version = "1.3.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "msal" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/01/99/5d239b6156eddf761a636bded1118414d161bd6b7b37a9335549ed159396/msal_extensions-1.3.1.tar.gz", hash = "sha256:c5b0fd10f65ef62b5f1d62f4251d51cbcaf003fcedae8c91b040a488614be1a4", size = 23315, upload-time = "2025-03-14T23:51:03.902Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5e/75/bd9b7bb966668920f06b200e84454c8f3566b102183bc55c5473d96cb2b9/msal_extensions-1.3.1-py3-none-any.whl", hash = "sha256:96d3de4d034504e969ac5e85bae8106c8373b5c6568e4c8fa7af2eca9dbe6bca", size = 20583, upload-time = "2025-03-14T23:51:03.016Z" },
+]
+
+[[package]]
 name = "nbclient"
 version = "0.11.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2780,7 +2872,10 @@ dependencies = [
 [package.optional-dependencies]
 all = [
     { name = "anthropic" },
+    { name = "azure-identity" },
+    { name = "boto3" },
     { name = "fastapi" },
+    { name = "google-auth", extra = ["requests"] },
     { name = "google-genai" },
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
@@ -2806,6 +2901,16 @@ all = [
 anthropic = [
     { name = "anthropic" },
 ]
+aws = [
+    { name = "boto3" },
+]
+azure = [
+    { name = "azure-identity" },
+    { name = "openai" },
+]
+bedrock = [
+    { name = "boto3" },
+]
 build = [
     { name = "build" },
     { name = "twine" },
@@ -2815,7 +2920,10 @@ deepseek = [
 ]
 dev = [
     { name = "anthropic" },
+    { name = "azure-identity" },
+    { name = "boto3" },
     { name = "fastapi" },
+    { name = "google-auth", extra = ["requests"] },
     { name = "google-genai" },
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
@@ -2855,6 +2963,10 @@ documents = [
 gemini = [
     { name = "google-genai" },
 ]
+google = [
+    { name = "google-auth", extra = ["requests"] },
+    { name = "google-genai" },
+]
 grok = [
     { name = "httpx2" },
 ]
@@ -2884,6 +2996,9 @@ llama-cpp-server = [
 ]
 llms = [
     { name = "anthropic" },
+    { name = "azure-identity" },
+    { name = "boto3" },
+    { name = "google-auth", extra = ["requests"] },
     { name = "google-genai" },
     { name = "httpx2" },
     { name = "huggingface-hub" },
@@ -2905,6 +3020,9 @@ metrics = [
 notebook = [
     { name = "jupyter" },
     { name = "notebook" },
+]
+oauth = [
+    { name = "httpx2" },
 ]
 ollama = [
     { name = "httpx2" },
@@ -2968,7 +3086,7 @@ lint = [
     { name = "ruff" },
 ]
 sdk-test = [
-    { name = "protolink", extra = ["anthropic", "documents", "gemini", "grpc", "http", "huggingface", "mcp", "metrics", "openai", "telemetry", "yaml"] },
+    { name = "protolink", extra = ["anthropic", "aws", "azure", "documents", "gemini", "google", "grpc", "http", "huggingface", "mcp", "metrics", "oauth", "openai", "telemetry", "yaml"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
@@ -2989,8 +3107,11 @@ typing = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.109.2" },
+    { name = "azure-identity", marker = "extra == 'azure'", specifier = ">=1.19.0" },
+    { name = "boto3", marker = "extra == 'bedrock'", specifier = ">=1.35.0" },
     { name = "build", marker = "extra == 'build'", specifier = ">=1.6.1" },
     { name = "fastapi", marker = "extra == 'http'", specifier = ">=0.137.2" },
+    { name = "google-auth", extras = ["requests"], marker = "extra == 'google'", specifier = ">=2.35.0" },
     { name = "google-genai", marker = "extra == 'gemini'", specifier = ">=1.60.0" },
     { name = "grpcio", marker = "extra == 'grpc'", specifier = ">=1.76.0" },
     { name = "grpcio-health-checking", marker = "extra == 'grpc'", specifier = ">=1.76.0" },
@@ -3001,6 +3122,7 @@ requires-dist = [
     { name = "httpx2", marker = "extra == 'llama-cpp-server'", specifier = ">=2.5.0" },
     { name = "httpx2", marker = "extra == 'lmstudio'", specifier = ">=2.5.0" },
     { name = "httpx2", marker = "extra == 'mcp'", specifier = ">=2.5.0" },
+    { name = "httpx2", marker = "extra == 'oauth'", specifier = ">=2.5.0" },
     { name = "httpx2", marker = "extra == 'ollama'", specifier = ">=2.5.0" },
     { name = "httpx2", marker = "extra == 'openai-compatible'", specifier = ">=2.5.0" },
     { name = "httpx2", marker = "extra == 'vllm'", specifier = ">=2.5.0" },
@@ -3017,9 +3139,12 @@ requires-dist = [
     { name = "openpyxl", marker = "extra == 'documents'", specifier = ">=3.1.0" },
     { name = "pre-commit", marker = "extra == 'test'", specifier = ">=4.4.0" },
     { name = "protolink", extras = ["all"], marker = "extra == 'dev'" },
+    { name = "protolink", extras = ["azure", "aws", "google", "oauth"], marker = "extra == 'llms'" },
+    { name = "protolink", extras = ["bedrock"], marker = "extra == 'aws'" },
     { name = "protolink", extras = ["db"], marker = "extra == 'all'" },
     { name = "protolink", extras = ["documents"], marker = "extra == 'all'" },
     { name = "protolink", extras = ["documents"], marker = "extra == 'test'" },
+    { name = "protolink", extras = ["gemini"], marker = "extra == 'google'" },
     { name = "protolink", extras = ["grpc"], marker = "extra == 'all'" },
     { name = "protolink", extras = ["grpc"], marker = "extra == 'test'" },
     { name = "protolink", extras = ["http"], marker = "extra == 'all'" },
@@ -3029,6 +3154,7 @@ requires-dist = [
     { name = "protolink", extras = ["mcp"], marker = "extra == 'all'" },
     { name = "protolink", extras = ["metrics"], marker = "extra == 'all'" },
     { name = "protolink", extras = ["notebook"], marker = "extra == 'dev'" },
+    { name = "protolink", extras = ["openai"], marker = "extra == 'azure'" },
     { name = "protolink", extras = ["openai", "anthropic", "gemini", "huggingface", "deepseek", "grok", "ollama"], marker = "extra == 'llms'" },
     { name = "protolink", extras = ["openai-compatible", "lmstudio", "vllm", "llama-cpp-server", "llama-cpp-local"], marker = "extra == 'llms'" },
     { name = "protolink", extras = ["rag-pdf"], marker = "extra == 'all'" },
@@ -3054,7 +3180,7 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'http'", specifier = ">=0.49.0" },
     { name = "websockets", marker = "extra == 'http'", specifier = ">=16.0" },
 ]
-provides-extras = ["integrations", "yaml", "documents", "http", "grpc", "openai", "anthropic", "gemini", "huggingface", "deepseek", "grok", "ollama", "openai-compatible", "lmstudio", "vllm", "llama-cpp-server", "llama-cpp-local", "llms", "mcp", "telemetry", "metrics", "rag-pdf", "db", "all", "test", "notebook", "dev", "docs", "build"]
+provides-extras = ["integrations", "yaml", "documents", "http", "grpc", "openai", "anthropic", "gemini", "huggingface", "deepseek", "azure", "bedrock", "aws", "google", "oauth", "grok", "ollama", "openai-compatible", "lmstudio", "vllm", "llama-cpp-server", "llama-cpp-local", "llms", "mcp", "telemetry", "metrics", "rag-pdf", "db", "all", "test", "notebook", "dev", "docs", "build"]
 
 [package.metadata.requires-dev]
 build = [{ name = "protolink", extras = ["build"] }]
@@ -3071,7 +3197,7 @@ dev = [
 lint = [{ name = "ruff", specifier = "==0.17.8" }]
 sdk-test = [
     { name = "protolink", extras = ["grpc", "http", "documents", "mcp", "yaml", "telemetry"] },
-    { name = "protolink", extras = ["openai", "anthropic", "gemini", "huggingface", "metrics"] },
+    { name = "protolink", extras = ["openai", "anthropic", "gemini", "huggingface", "metrics", "azure", "aws", "google", "oauth"] },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },
     { name = "pytest-cov", specifier = ">=5.0.0" },
@@ -4022,6 +4148,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/68/99/0965ccbdb7243221b33c89b9a7a4fbe58b3097794eeef86bd38afd405b47/ruff-0.17.8-py3-none-win32.whl", hash = "sha256:50575bffb2dca4d030675804713f9530aa96d5051af66311d42e5d791c80fdbe", size = 10031236, upload-time = "2026-12-17T17:07:16.763Z" },
     { url = "https://files.pythonhosted.org/packages/78/5d/dea1523ad4c93242561f12253f1abf8007da8f065670190e1262fc6144a5/ruff-0.17.8-py3-none-win_amd64.whl", hash = "sha256:8113402adfdac5d658656755bc8c56f457d28a9396aa6668c97d14df7f6a46d2", size = 10492674, upload-time = "2026-12-17T17:07:19.532Z" },
     { url = "https://files.pythonhosted.org/packages/e8/96/70da578a24876784bc3f79f4b7a1fa1b62e223d5583df41edd8794b23929/ruff-0.17.8-py3-none-win_arm64.whl", hash = "sha256:905fbc444636ab1625d9344b7a73053224a1012d18341d589cdce69b8f924c04", size = 9975276, upload-time = "2026-12-17T17:07:22.226Z" },
+]
+
+[[package]]
+name = "s3transfer"
+version = "0.19.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "botocore" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/47/f9/03a60ad391a66115dd45ffc4b34195d472db5722918aef9e097714fa05e4/s3transfer-0.19.5.tar.gz", hash = "sha256:7678443a7355e24cf8ccd23626211aa95080518465c5a89e8b2e74e3989e40bb", size = 182808, upload-time = "2026-12-21T20:15:55.779Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/00/a2/a963e6be366a7252a6a503a6871f6e10d0838ac305ae6371b056dfb487a8/s3transfer-0.19.5-py3-none-any.whl", hash = "sha256:0b4f8516a5dda809eba31d0838da0222a267363f9d7666fb7f8e03aeed69790f", size = 97181, upload-time = "2026-12-21T20:15:54.745Z" },
 ]
 
 [[package]]

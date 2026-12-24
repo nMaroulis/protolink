@@ -4,8 +4,8 @@ import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar
 
+from protolink.llms._connection import token_client
 from protolink.llms._deps import require_anthropic
-from protolink.llms._streaming import threaded_stream
 from protolink.llms.actions import LLMActionResult, action_to_json
 from protolink.llms.api.base import APILLM
 from protolink.llms.base import ToolCallingMode
@@ -19,6 +19,7 @@ from protolink.llms.tool_calling import (
     parse_json_arguments,
     should_include_agent_tools,
 )
+from protolink.security import Auth
 from protolink.tools import BaseTool
 from protolink.types import LLMProvider
 from protolink.utils.logging import get_logger
@@ -43,6 +44,7 @@ class AnthropicLLM(APILLM):
         self,
         *,
         api_key: str | None = None,
+        auth: Auth | None = None,
         model: str | None = None,
         model_params: dict[str, Any] | None = None,
         base_url: str | None = None,
@@ -50,6 +52,7 @@ class AnthropicLLM(APILLM):
     ) -> None:
         """Create the adapter with an optional runtime tool-calling policy.
 
+        Pass ``auth=`` instead of ``api_key=`` to resolve credentials lazily per request.
         ``tool_calling`` accepts ``auto``, ``native`` or ``json``. Omit it
         to preserve the adapter default; the option is never forwarded as
         a provider generation setting. See ``LLM.resolve_tool_calling``.
@@ -69,6 +72,16 @@ class AnthropicLLM(APILLM):
         )
 
         anthropic, _ = require_anthropic()
+        self._bind_auth(self.provider, auth, base_url, api_key=api_key)
+        if auth is not None:
+            self._client_factory = lambda token: token_client(
+                anthropic,
+                self.provider,
+                base_url or "https://api.anthropic.com",
+                token,
+                bearer=auth.kind != "api_key",
+            )
+            return
         self._client = anthropic.Anthropic(
             api_key=api_key or os.getenv("ANTHROPIC_API_KEY"),
             base_url=base_url,
@@ -86,12 +99,14 @@ class AnthropicLLM(APILLM):
         params = self._request_params()
         system_prompt, messages = self._to_anthropic_request_parts(history)
 
-        response = self._client.messages.create(
-            model=self.model,
-            system=system_prompt,
-            messages=messages,
-            stream=False,
-            **params,
+        response = self._sdk_call(
+            lambda client: client.messages.create(
+                model=self.model,
+                system=system_prompt,
+                messages=messages,
+                stream=False,
+                **params,
+            )
         )
 
         return self._parse_output(response)
@@ -106,8 +121,8 @@ class AnthropicLLM(APILLM):
         params = self._request_params()
         system_prompt, messages = self._to_anthropic_request_parts(history)
 
-        async with threaded_stream(
-            lambda: self._client.messages.stream(
+        async with self._sdk_stream(
+            lambda client: client.messages.stream(
                 model=self.model,
                 system=system_prompt,
                 messages=messages,
@@ -165,7 +180,7 @@ class AnthropicLLM(APILLM):
         if tool_specs:
             request["tools"] = tool_specs
 
-        response = self._client.messages.create(**request)
+        response = self._sdk_call(lambda client: client.messages.create(**request))
         return self._action_from_response(response)
 
     async def call_action_stream(
@@ -218,7 +233,7 @@ class AnthropicLLM(APILLM):
         tool_input_chunks: list[str] = []
         tool_input_obj: dict[str, Any] | None = None
 
-        async with threaded_stream(lambda: self._client.messages.stream(**request)) as stream:
+        async with self._sdk_stream(lambda client: client.messages.stream(**request)) as stream:
             async for event in stream:
                 event_type = str(getattr(event, "type", ""))
                 if event_type == "content_block_start":
@@ -427,7 +442,7 @@ class AnthropicLLM(APILLM):
     def validate_connection(self) -> bool:
         try:
             # Lightweight validation call
-            self._client.models.retrieve(self.model)
+            self._sdk_call(lambda client: client.models.retrieve(self.model))
             return True
         except Exception as e:
             logger.warning(f"Anthropic connection validation failed for model {self.model}: {e}")

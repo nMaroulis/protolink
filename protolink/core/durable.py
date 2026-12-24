@@ -109,8 +109,10 @@ def configuration_fingerprint(agent: Any) -> str:
     """
     from protolink.agents._roster import current_roster
     from protolink.agents.worker_tools import WorkerTool
+    from protolink.llms._connection import connection_config
 
     payload: dict[str, Any] = {
+        **connection_config(agent.llm),
         "agent": agent.card.name,
         "execution_version": agent.execution_version,
         "provider": getattr(agent.llm, "provider", None),

@@ -25,6 +25,7 @@ from protolink.core.policy import ActionAuthorization, CapabilityPolicy
 from protolink.core.run_context import RunBudget, RunContext
 from protolink.core.workers import SyncExecution, sync_execution_scope
 from protolink.discovery.registry import Registry
+from protolink.llms._connection import connection_config
 from protolink.llms.base import LLM
 from protolink.llms.compaction import HistoryCompactionRequest, HistoryCompactionResult, HistoryCompactionStrategy
 from protolink.logging import get_agent_farewell, get_agent_greeting
@@ -1716,7 +1717,9 @@ class AgentConfigurationMixin(_AgentMixinBase):
 
             llm = create_llm(llm)
         # Update LLM capability in card (handles both object and dict formats)
-        has_llm = bool(llm and llm.validate_connection())
+        # A lazy identity may require private request context. Startup cannot
+        # probe that model on behalf of a future caller.
+        has_llm = bool(llm and (getattr(llm, "_defer_validation", False) or llm.validate_connection()))
         self._llm = llm
         if hasattr(self.card.capabilities, "has_llm"):
             self.card.capabilities.has_llm = has_llm
@@ -2212,6 +2215,7 @@ class AgentSerializationMixin(_AgentMixinBase):
             base_url = getattr(configured_llm, "base_url", None)
             if base_url:
                 llm_config["base_url"] = base_url
+            llm_config.update(connection_config(configured_llm))
             if configured_llm.tool_calling is not None:
                 llm_config["tool_calling"] = configured_llm.tool_calling
             llm_config["max_tool_corrections"] = configured_llm.max_tool_corrections
@@ -2365,12 +2369,14 @@ class AgentSerializationMixin(_AgentMixinBase):
         if data.get("llm_factory") and llm_factory is None and overrides.get("llm") is None:
             raise ValueError("Reconnect model factories with from_dict(..., llm_factory=...)")
         llm = overrides.get("llm")
-        if llm is None:
+        if llm is None and llm_factory is None:
             llm_config = data.get("llm")
             if llm_config:
                 from protolink.llms import create_llm
 
                 provider = llm_config.get("provider")
+                if "auth" in llm_config:
+                    raise ValueError("Reconnect authenticated models with from_dict(..., llm=...) or llm_factory=...")
                 if provider == "router":
                     raise ValueError("Reconnect routing models and selector with from_dict(..., llm=RoutedLLM(...))")
                 l_kwargs = {

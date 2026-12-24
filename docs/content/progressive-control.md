@@ -55,6 +55,7 @@ require changing tools; changing a model does not require changing task handling
 | Transport | `Agent(name="helper", transport="http", url="http://127.0.0.1:8001")` | Pass `HTTPTransport(...)` with timeouts, TLS and limits |
 | Standalone client | `AgentClient("http")` | Pass a configured transport |
 | Registry | `registry="http", registry_url=url` | Pass a `RegistryClient` or `Registry` |
+| [Model authentication](llm-auth.md) | Provider environment variables or `api_key=` | Pass `auth=Auth.azure()`, a callable token source or a native cloud identity to a compatible adapter |
 | Model | `llm="gemini"` or `llm="ollama:qwen3:4b"` | Pass `GeminiLLM(...)`, `create_llm(...)`, or your own `LLM` |
 | Tools | `tools=[function]` or `@agent.tool` | Supply a `Tool` with schemas, names and capabilities |
 | State | `state=["conversation"]` | Supply storage and a configured `State` |

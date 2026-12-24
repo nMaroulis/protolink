@@ -5,7 +5,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
-from protolink.llms._streaming import http_stream
 from protolink.llms.actions import AgentCallAction, LLMActionResult, ToolCallAction, action_to_json
 from protolink.llms.base import ToolCallingMode
 from protolink.llms.history import ConversationHistory
@@ -20,6 +19,7 @@ from protolink.llms.tool_calling import (
     parse_json_arguments,
     should_include_agent_tools,
 )
+from protolink.security import Auth
 from protolink.tools import BaseTool
 from protolink.types import LLMProvider
 from protolink.utils.logging import get_logger
@@ -44,6 +44,7 @@ class LlamaCPPServerLLM(ServerLLM):
         self,
         *,
         base_url: str | None = None,
+        auth: Auth | None = None,
         headers: dict[str, str] | None = None,
         model: str | None = None,
         model_params: dict[str, Any] | None = None,
@@ -52,6 +53,7 @@ class LlamaCPPServerLLM(ServerLLM):
     ) -> None:
         """Create the adapter with an optional runtime tool-calling policy.
 
+        Pass auth to resolve credentials lazily for each HTTP request.
         ``tool_calling`` accepts ``auto``, ``native`` or ``json``. Omit it
         to preserve the adapter default; the option is never forwarded as
         a provider generation setting. See ``LLM.resolve_tool_calling``.
@@ -70,6 +72,7 @@ class LlamaCPPServerLLM(ServerLLM):
         )
 
         self.base_url = resolved_base_url
+        self._bind_auth(self.provider, auth, self.base_url, headers=headers)
         self.headers = headers or {}
         if "Content-Type" not in self.headers:
             self.headers["Content-Type"] = "application/json"
@@ -82,7 +85,8 @@ class LlamaCPPServerLLM(ServerLLM):
 
         self._host = parsed.hostname
         self._port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        _ = self.validate_connection()
+        if auth is None:
+            _ = self.validate_connection()
 
     # ----------------------------------------------------------------------
     # LLM calling (invocation)
@@ -116,7 +120,7 @@ class LlamaCPPServerLLM(ServerLLM):
             **self._model_params,
         }
 
-        async with http_stream(
+        async with self._http_stream(
             f"{self.base_url.rstrip('/')}/v1/chat/completions",
             payload,
             headers=self.headers,
@@ -212,7 +216,7 @@ class LlamaCPPServerLLM(ServerLLM):
 
         output_text: list[str] = []
         tool_accumulator = ChatCompletionStreamAccumulator()
-        async with http_stream(
+        async with self._http_stream(
             f"{self.base_url.rstrip('/')}/v1/chat/completions",
             payload,
             headers=self.headers,
@@ -254,12 +258,17 @@ class LlamaCPPServerLLM(ServerLLM):
 
     def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Read one completion using a connection closed on every exit path."""
+        secret = self._resolve_secret()
         connection = self._new_connection()
         try:
             connection.request(
-                method="POST", url="/v1/chat/completions", body=json.dumps(payload), headers=self.headers
+                method="POST",
+                url="/v1/chat/completions",
+                body=json.dumps(payload),
+                headers=self._request_headers(self.headers, secret),
             )
             response = connection.getresponse()
+            self._check_response(secret, response.status)
             data = response.read().decode("utf-8")
         finally:
             connection.close()
@@ -270,9 +279,13 @@ class LlamaCPPServerLLM(ServerLLM):
         connection: http.client.HTTPConnection | None = None
         try:
             connection = self._new_connection(timeout=self.REQUEST_TIMEOUT)
-            connection.request("GET", "/health")
+            secret = self._resolve_secret()
+            if secret is not None:
+                connection.request("GET", "/health", headers=self._request_headers(self.headers, secret))
+            else:
+                connection.request("GET", "/health")
             response = connection.getresponse()
-
+            self._check_response(secret, response.status)
             if response.status != 200:
                 logger.error(f"Llama.cpp Server unhealthy (HTTP {response.status})")
                 return False

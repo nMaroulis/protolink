@@ -6,6 +6,8 @@ From a checkout with ProtoLink installed:
 
 ```bash
 python examples/progressive_control.py
+python examples/llm_auth_gateway.py
+python examples/llm_auth_cloud.py
 python examples/swarm.py
 python examples/swarm_registry.py
 python examples/swarm_investigation.py
@@ -69,6 +71,17 @@ with the optional `protolink[mcp]` extra. See the [guide](progressive-control.md
 ## Example Scripts
 
 The repository includes several **standalone example scripts** that demonstrate specific Protolink capabilities:
+
+### Model authentication
+
+[`llm_auth_gateway.py`](https://github.com/nMaroulis/protolink/blob/main/examples/llm_auth_gateway.py)
+serves an offline Chat Completions gateway. Two support teams share an agent
+with a different private token and conversation per request.
+
+[`llm_auth_cloud.py`](https://github.com/nMaroulis/protolink/blob/main/examples/llm_auth_cloud.py)
+previews cloud connections. Opt in with `--live` to draft a shipment update
+through Microsoft Foundry, Bedrock, Vertex AI or an enterprise OAuth gateway.
+See [setup and environment variables](llm-auth.md#run-a-live-example).
 
 ### Agent swarms
 

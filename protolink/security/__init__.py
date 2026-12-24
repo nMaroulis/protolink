@@ -7,10 +7,14 @@ from .auth import (
     SecurityContext,
     extract_credentials,
 )
+from .credentials import Auth, AuthenticationError, AuthStatus
 from .tls import TLSConfig
 
 __all__ = [
     "APIKeyAuth",
+    "Auth",
+    "AuthStatus",
+    "AuthenticationError",
     "Authenticator",
     "BasicAuth",
     "BearerTokenAuth",

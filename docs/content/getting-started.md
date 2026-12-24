@@ -163,6 +163,8 @@ agent.llm = create_llm("mock", default_response="Hello from ProtoLink")
 print(agent.sync.invoke("Say hello"))  # Hello from ProtoLink
 ```
 
+For a cloud identity or a rotating gateway token, see [LLM authentication](llm-auth.md). The same `auth=` option works on a concrete model and through `create_llm()`.
+
 Replace the mock with a configured [LLM backend](llm.md) for real inference. An LLM may require an installed SDK, a running local model server, or provider credentials; direct tool calls require none of them.
 
 Provider aliases and `provider:model` strings also work directly:

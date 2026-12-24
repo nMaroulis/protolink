@@ -1,9 +1,10 @@
 from typing import Any, ClassVar
 
+from protolink.llms._connection import ProviderConnection
 from protolink.llms.base import LLM, LLMType, ToolCallingMode
 
 
-class ServerLLM(LLM):
+class ServerLLM(ProviderConnection, LLM):
     """
     Base class for server-backed LLM implementations.
 

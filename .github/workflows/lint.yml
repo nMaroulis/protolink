@@ -108,7 +108,7 @@ jobs:
     - name: Resolve independently of the development lock
       run: |
         uv venv
-        uv pip install --resolution "${{ matrix.resolution }}" -e ".[test,mcp,telemetry,openai,anthropic,gemini,huggingface,metrics]"
+        uv pip install --resolution "${{ matrix.resolution }}" -e ".[test,mcp,telemetry,openai,anthropic,gemini,huggingface,metrics,azure,aws,bedrock,google,oauth]"
     - name: Test supported dependency versions
       run: uv run --no-sync pytest
 

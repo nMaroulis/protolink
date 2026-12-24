@@ -328,6 +328,30 @@ the answer together with normalized hits and citations. Existing Chroma,
 Pinecone, Qdrant or custom search systems can be attached without moving
 their data. See [Retrieval-Augmented Generation](https://nmaroulis.github.io/protolink/docs/rag/).
 
+## Model authentication
+
+Keep the usual provider environment variables or pass a reusable identity to
+a model. For Microsoft Foundry, install `protolink[azure]`, set
+`AZURE_OPENAI_BASE_URL` to the resource's `/openai/v1/` endpoint and supply
+the deployment name.
+
+```python
+import os
+
+from protolink import Agent, Auth
+from protolink.llms import OpenAILLM
+
+with Auth.azure() as auth:
+    llm = OpenAILLM(model="support", base_url=os.environ["AZURE_OPENAI_BASE_URL"], auth=auth)
+    agent = Agent(name="support", llm=llm)
+    print(agent.sync.invoke("Draft a delivery update."))
+```
+
+The same `auth=` argument works with `create_llm()`. The
+[authentication guide](https://nmaroulis.github.io/protolink/docs/llm-auth/)
+covers rotating API keys, OAuth gateways, AWS Bedrock and Google Cloud.
+Try `python examples/llm_auth_gateway.py` offline with the base package.
+
 ## LLM-agnostic, with a strong local focus
 
 For LLM-backed agents, the **infer loop** is the heart of ProtoLink:

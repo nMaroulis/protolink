@@ -37,6 +37,7 @@ const sidebars = {
         'client',
         'flows',
         'llm',
+        'llm-auth',
         'context-management',
         'hooks',
         'evaluation',

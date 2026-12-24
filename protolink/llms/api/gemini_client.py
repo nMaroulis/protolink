@@ -5,7 +5,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar
 
 from protolink.llms._deps import require_gemini
-from protolink.llms._streaming import threaded_stream
 from protolink.llms.actions import LLMActionResult, action_to_json
 from protolink.llms.api.base import APILLM
 from protolink.llms.base import ToolCallingMode
@@ -17,6 +16,7 @@ from protolink.llms.tool_calling import (
     native_tool_call_to_action,
     should_include_agent_tools,
 )
+from protolink.security import Auth
 from protolink.tools import BaseTool
 from protolink.types import LLMProvider
 from protolink.utils.logging import get_logger
@@ -46,6 +46,9 @@ class GeminiLLM(APILLM):
         self,
         *,
         api_key: str | None = None,
+        auth: Auth | None = None,
+        project: str | None = None,
+        location: str | None = None,
         model: str | None = None,
         model_params: dict[str, Any] | None = None,
         base_url: str | None = None,
@@ -53,6 +56,9 @@ class GeminiLLM(APILLM):
     ) -> None:
         """Create the adapter with an optional runtime tool-calling policy.
 
+        Use Auth.google() with project and location for Vertex AI. The SDK
+        receives a native credential and a regional Google Cloud endpoint.
+        Pass ``auth=`` instead of ``api_key=`` to resolve credentials lazily per request.
         ``tool_calling`` accepts ``auto``, ``native`` or ``json``. Omit it
         to preserve the adapter default; the option is never forwarded as
         a provider generation setting. See ``LLM.resolve_tool_calling``.
@@ -71,13 +77,45 @@ class GeminiLLM(APILLM):
         )
 
         genai, GenerateContentConfig = require_gemini()  # noqa: N806
+        self._GenerateContentConfig = GenerateContentConfig
+        self._bind_auth(self.provider, auth, base_url, api_key=api_key)
+        self.project, self.location = project, location
+        if auth is not None and auth.kind == "google":
+            import re
+
+            if (
+                base_url is not None
+                or not project
+                or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", project)
+                or not re.fullmatch(r"[a-z0-9-]+", location or "")
+            ):
+                raise ValueError("Auth.google() requires project and location without a custom base_url")
+            host = "aiplatform.googleapis.com" if location == "global" else f"{location}-aiplatform.googleapis.com"
+            self._client_factory = lambda credential: genai.Client(
+                vertexai=True,
+                credentials=credential,
+                project=project,
+                location=location,
+                http_options={"base_url": f"https://{host}", "client_args": {"follow_redirects": False}},
+            )
+            return
+        if project is not None or location is not None:
+            raise ValueError("Gemini project and location require Auth.google()")
+        if auth is not None:
+            self._client_factory = lambda token: genai.Client(
+                vertexai=False,
+                api_key=token,
+                http_options={
+                    "base_url": base_url or "https://generativelanguage.googleapis.com",
+                    "client_args": {"follow_redirects": False},
+                },
+            )
+            return
         # Initialize the Gemini (GenAI) client
         client_options: dict[str, Any] = {"api_key": api_key or os.getenv("GEMINI_API_KEY")}
         if base_url is not None:
             client_options["http_options"] = {"base_url": base_url}
         self._client = genai.Client(**client_options)
-        # Store the config type class for later use
-        self._GenerateContentConfig = GenerateContentConfig
 
         # Non-blocking validation - just log if connection fails
         _ = self.validate_connection()
@@ -93,10 +131,12 @@ class GeminiLLM(APILLM):
         params = dict(self._model_params)
         config = self._GenerateContentConfig(**params)
 
-        response = self._client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=config,
+        response = self._sdk_call(
+            lambda client: client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config=config,
+            )
         )
         return response.text  # The SDK exposes a .text attribute
 
@@ -111,8 +151,8 @@ class GeminiLLM(APILLM):
 
         params = dict(self._model_params)
         config = self._GenerateContentConfig(**params)
-        async with threaded_stream(
-            lambda: self._client.models.generate_content_stream(
+        async with self._sdk_stream(
+            lambda client: client.models.generate_content_stream(
                 model=self.model,
                 contents=prompt,
                 config=config,
@@ -157,10 +197,12 @@ class GeminiLLM(APILLM):
             params["tools"] = [{"function_declarations": declarations}]
 
         config = self._GenerateContentConfig(**params)
-        response = self._client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=config,
+        response = self._sdk_call(
+            lambda client: client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config=config,
+            )
         )
         return self._action_from_response(response)
 
@@ -199,8 +241,8 @@ class GeminiLLM(APILLM):
         function_name: str | None = None
         function_args: dict[str, Any] | None = None
 
-        async with threaded_stream(
-            lambda: self._client.models.generate_content_stream(
+        async with self._sdk_stream(
+            lambda client: client.models.generate_content_stream(
                 model=self.model,
                 contents=prompt,
                 config=config,
@@ -246,7 +288,7 @@ class GeminiLLM(APILLM):
     def validate_connection(self) -> bool:
         try:
             # Lightweight validation by listing or getting the model
-            _ = self._client.models.get(model=self.model)
+            _ = self._sdk_call(lambda client: client.models.get(model=self.model))
             # If no exception, connection & model exist
             return True
         except Exception as e:

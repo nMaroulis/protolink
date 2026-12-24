@@ -43,10 +43,23 @@ one model, then give individual agents their own tools, models and policies as n
 Agents can share findings, divide work and check each other's results within a team
 budget. Local swarms run with the base package and need no server.
 
+[Model authentication](llm-auth.md) lets each agent use its own cloud identity
+or a shared service credential. Connect to Microsoft Foundry, AWS Bedrock,
+Google Cloud or a private OAuth gateway through the usual LLM constructors.
+
 :::
 
 ### Added
 
+- Pass `auth=` to a compatible LLM constructor or `create_llm()`. Choose an API key,
+  a token callback, HTTP Basic, private headers or OAuth client credentials.
+  Existing `api_key=` and environment configuration continue to work.
+- Use `Auth.azure()` with the Azure OpenAI v1 endpoint, `Auth.google()` with
+  Gemini on Vertex AI or `Auth.aws()` with [BedrockLLM](llm.md#bedrockllm).
+  Bedrock supports Converse, streaming, usage reporting and JSON actions.
+- Explicit model credentials resolve lazily. Shared service identities coordinate
+  renewal. Reconnect authenticated models when loading saved agents.
+  Try the [gateway and cloud examples](examples.md#model-authentication).
 - `Swarm` accepts role descriptions, existing `Agent` objects or a mix of both.
   Ask the leader for one answer with `invoke()` or `invoke_typed()`, or compare
   individual results in selection order with `broadcast()`.
@@ -84,7 +97,10 @@ budget. Local swarms run with the base package and need no server.
   from the caller's swarm, including during streaming.
 - Malformed model responses containing text like `500` go through normal
   correction and usage accounting without triggering a transport retry.
-- Updated `ty`  and `ruff` to latest versions.
+
+### Changed
+
+- Updated the development tools to ty 1.5.0 and Ruff 0.17.8.
 
 ## [0.8.4] - 2026-11-07
 

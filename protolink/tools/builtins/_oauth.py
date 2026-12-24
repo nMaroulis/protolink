@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Awaitable, Callable
 from typing import Any
 
-OAuthToken = str | Callable[[], str | Awaitable[str]]
+from protolink.security.credentials import TokenSource
+
+OAuthToken = TokenSource
 """OAuth access token or application callback supplying a fresh token per request."""
 
 

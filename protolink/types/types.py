@@ -39,6 +39,7 @@ HttpMethod: TypeAlias = Literal["GET", "POST", "DELETE", "PUT", "PATCH"]
 
 LLMProvider: TypeAlias = Literal[
     "anthropic",
+    "bedrock",
     "deepseek",
     "gemini",
     "grok",

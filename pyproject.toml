@@ -51,6 +51,11 @@ anthropic = ["anthropic>=0.109.2"]
 gemini = ["google-genai>=1.60.0"]
 huggingface = ["huggingface-hub>=1.3.3"]
 deepseek = ["openai>=2.43.0"]
+azure = ["protolink[openai]", "azure-identity>=1.19.0"]
+bedrock = ["boto3>=1.35.0"]
+aws = ["protolink[bedrock]"]
+google = ["protolink[gemini]", "google-auth[requests]>=2.35.0"]
+oauth = ["httpx2>=2.5.0"]
 grok = ["httpx2>=2.5.0"]
 ollama = ["httpx2>=2.5.0"]
 openai-compatible = ["httpx2>=2.5.0"]
@@ -63,6 +68,7 @@ llama-cpp-local = ["llama-cpp-python>=0.3.30"]
 llms = [
     "protolink[openai,anthropic,gemini,huggingface,deepseek,grok,ollama]",
     "protolink[openai-compatible,lmstudio,vllm,llama-cpp-server,llama-cpp-local]",
+    "protolink[azure,aws,google,oauth]",
 ]
 
 mcp = [
@@ -150,7 +156,7 @@ test = [
 ]
 sdk-test = [
     {include-group = "test"},
-    "protolink[openai,anthropic,gemini,huggingface,metrics]",
+    "protolink[openai,anthropic,gemini,huggingface,metrics,azure,aws,google,oauth]",
 ]
 lint = ["ruff==0.17.8"]
 typing = ["ty==1.5.0", "protolink[grpc,http,documents,mcp,yaml,telemetry]"]
@@ -184,6 +190,10 @@ possibly-unresolved-reference = "warn"
 # These imports are behind optional extras. Keep core type checks independent of
 # heavyweight provider SDKs while still using their types when locally installed.
 allowed-unresolved-imports = [
+    "azure.**",
+    "boto3.**",
+    "botocore.**",
+    "google.auth.**",
     "anthropic.**",
     "google.genai.**",
     "grpc_health.**",

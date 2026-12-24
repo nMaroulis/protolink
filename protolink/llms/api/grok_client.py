@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import nullcontext
 from typing import Any, ClassVar
 
-import httpx2
-
+from protolink.llms._deps import require_grok
 from protolink.llms.actions import LLMActionResult, action_to_json
 from protolink.llms.api.base import APILLM
 from protolink.llms.base import ToolCallingMode
@@ -23,6 +23,7 @@ from protolink.llms.tool_calling import (
     parse_json_arguments,
     should_include_agent_tools,
 )
+from protolink.security import Auth
 from protolink.tools import BaseTool
 from protolink.types import LLMProvider
 from protolink.utils.logging import get_logger
@@ -59,6 +60,7 @@ class GrokLLM(APILLM):
         self,
         *,
         api_key: str | None = None,
+        auth: Auth | None = None,
         model: str | None = None,
         model_params: dict[str, Any] | None = None,
         base_url: str | None = None,
@@ -68,6 +70,7 @@ class GrokLLM(APILLM):
         """Initialize the Grok LLM client.
 
         Args:
+            auth: Optional outbound identity resolved per request instead of api_key.
             api_key: xAI API key. Falls back to XAI_API_KEY or GROK_API_KEY env var.
             model: Model identifier. Defaults to "grok-4-latest".
             model_params: Generation parameters (temperature, top_p, etc.).
@@ -86,20 +89,34 @@ class GrokLLM(APILLM):
             tool_calling=tool_calling,
         )
 
-        self._api_key = api_key or os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")
+        self._bind_auth(self.provider, auth, self.base_url, api_key=api_key)
         self._supports_tool_calling = supports_tool_calling
+        if auth is not None:
+            return
+        self._api_key = api_key or os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")
         if not self._api_key:
             logger.warning("No API key provided for Grok. Set XAI_API_KEY or GROK_API_KEY env var.")
 
+        httpx2 = require_grok()
         self._client = httpx2.Client(timeout=self.REQUEST_TIMEOUT)
         self._async_client = httpx2.AsyncClient(timeout=self.REQUEST_TIMEOUT)
 
         # Non-blocking validation - just log if connection fails
         _ = self.validate_connection()
 
+    def _http_client(self):
+        return require_grok().Client(timeout=self.REQUEST_TIMEOUT) if self.auth else nullcontext(self._client)
+
+    def _async_http_client(self):
+        return (
+            require_grok().AsyncClient(timeout=self.REQUEST_TIMEOUT) if self.auth else nullcontext(self._async_client)
+        )
+
     @property
     def _headers(self) -> dict[str, str]:
         """Build request headers."""
+        if self.auth is not None:
+            return {"Content-Type": "application/json"}
         return {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self._api_key}",
@@ -118,11 +135,15 @@ class GrokLLM(APILLM):
             **self._model_params,
         }
 
-        response = self._client.post(
-            f"{self.base_url}/chat/completions",
-            headers=self._headers,
-            json=payload,
-        )
+        secret = self._resolve_secret()
+        with self._http_client() as client:
+            response = client.post(
+                f"{self.base_url}/chat/completions",
+                headers=self._request_headers(self._headers, secret),
+                json=payload,
+            )
+        if secret is not None:
+            self._check_response(secret, response.status_code)
         response.raise_for_status()
         data = response.json()
 
@@ -137,12 +158,18 @@ class GrokLLM(APILLM):
             **self._model_params,
         }
 
-        async with self._async_client.stream(
-            "POST",
-            f"{self.base_url}/chat/completions",
-            headers=self._headers,
-            json=payload,
-        ) as response:
+        secret = await self._resolve_async_secret()
+        async with (
+            self._async_http_client() as client,
+            client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                headers=self._request_headers(self._headers, secret),
+                json=payload,
+            ) as response,
+        ):
+            if secret is not None:
+                self._check_response(secret, response.status_code)
             response.raise_for_status()
             async for line in response.aiter_lines():
                 if not line or not line.startswith("data: "):
@@ -193,11 +220,15 @@ class GrokLLM(APILLM):
         if tool_specs:
             payload["tools"] = tool_specs
             payload["tool_choice"] = "auto"
-        response = self._client.post(
-            f"{self.base_url}/chat/completions",
-            headers=self._headers,
-            json=payload,
-        )
+        secret = self._resolve_secret()
+        with self._http_client() as client:
+            response = client.post(
+                f"{self.base_url}/chat/completions",
+                headers=self._request_headers(self._headers, secret),
+                json=payload,
+            )
+        if secret is not None:
+            self._check_response(secret, response.status_code)
         response.raise_for_status()
         return self._action_from_chat_result(response.json())
 
@@ -239,12 +270,18 @@ class GrokLLM(APILLM):
 
         output_text: list[str] = []
         tool_accumulator = ChatCompletionStreamAccumulator()
-        async with self._async_client.stream(
-            "POST",
-            f"{self.base_url}/chat/completions",
-            headers=self._headers,
-            json=payload,
-        ) as response:
+        secret = await self._resolve_async_secret()
+        async with (
+            self._async_http_client() as client,
+            client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                headers=self._request_headers(self._headers, secret),
+                json=payload,
+            ) as response,
+        ):
+            if secret is not None:
+                self._check_response(secret, response.status_code)
             response.raise_for_status()
             async for line in response.aiter_lines():
                 if not line or not line.startswith("data: "):
@@ -285,10 +322,14 @@ class GrokLLM(APILLM):
     def validate_connection(self) -> bool:
         """Validate the connection to the Grok API."""
         try:
-            response = self._client.get(
-                f"{self.base_url}/models",
-                headers=self._headers,
-            )
+            secret = self._resolve_secret()
+            with self._http_client() as client:
+                response = client.get(
+                    f"{self.base_url}/models",
+                    headers=self._request_headers(self._headers, secret),
+                )
+            if secret is not None:
+                self._check_response(secret, response.status_code)
             response.raise_for_status()
             return True
         except Exception as e:

@@ -144,7 +144,7 @@ from protolink.runtime import (
     RunResult,
     StreamGapError,
 )
-from protolink.security import TLSConfig
+from protolink.security import Auth, AuthenticationError, AuthStatus, TLSConfig
 from protolink.state import StateOperationRequest, StateOperationResult, StateStoreReport
 from protolink.storage import RunReportRecord, RunStore, SQLiteRunStore, TaskRecord
 from protolink.storage.durable import (
@@ -196,6 +196,9 @@ __all__ = [
     "ApprovalScope",
     "Artifact",
     "Assistant",
+    "Auth",
+    "AuthStatus",
+    "AuthenticationError",
     "BaseTool",
     "BoardTask",
     "BoardTaskStatus",
