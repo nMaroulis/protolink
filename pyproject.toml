@@ -221,6 +221,7 @@ pythonpath = ["."]
 python_files = "test_*.py"
 addopts = "-v"
 asyncio_default_test_loop_scope = "module"
+asyncio_default_fixture_loop_scope = "function"
 filterwarnings = [
     "ignore::DeprecationWarning:websockets.legacy.*:",
     "ignore::DeprecationWarning:uvicorn.protocols.websockets.websockets_impl.*:",

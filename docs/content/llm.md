@@ -712,7 +712,7 @@ Each callable below keeps the scikit-learn-style layout: exact signature, explan
     provider: str | LLMProvider,
     **kwargs,
 ) -> LLM`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/factory.py#L122"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/factory.py#L128"
 >
 
 Create an LLM adapter without importing the selected provider until it is needed.
@@ -831,7 +831,7 @@ Do not instantiate `LLM` directly. Use a concrete implementation such as `OpenAI
     reasoning: Literal["none", "low", "medium", "high"] = "none",
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L308"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L314"
 >
 
 Abstract provider-neutral model contract. Subclasses implement text generation and connection validation; the base class owns history binding, typed action parsing, inference orchestration, compaction and metrics.
@@ -916,7 +916,7 @@ Abstract provider-neutral model contract. Subclasses implement text generation a
     *,
     streaming: bool = False,
 ) -> str | AsyncIterator[str]`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L756"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L798"
 >
 
 Add one user message to the active history, then make a direct provider call.
@@ -968,7 +968,7 @@ async for chunk in llm.chat("Draft the introduction.", streaming=True):
   signature={`call(
     history: ConversationHistory,
 ) -> str`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L717"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L759"
 >
 
 Generate one complete text response from a conversation history. Concrete adapters translate the history into their provider’s request format.
@@ -1010,7 +1010,7 @@ Generate one complete text response from a conversation history. Concrete adapte
   signature={`call_stream(
     history: ConversationHistory,
 ) -> AsyncIterator[str]`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L731"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L773"
 >
 
 Start a streaming provider call and yield incremental text chunks.
@@ -1049,7 +1049,7 @@ Start a streaming provider call and yield incremental text chunks.
     agent_callback_available: bool = False,
     agent_cards: list[Any] | None = None,
 ) -> LLMActionResult`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L793"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L835"
 >
 
 Acquire one validated runtime action. The base implementation parses a JSON action from text; native-capable adapters override it and normalize provider tool calls into the same result type.
@@ -1102,7 +1102,7 @@ Acquire one validated runtime action. The base implementation parses a JSON acti
     agent_cards: list[Any] | None = None,
     chunk_callback: Callable[[str], Awaitable[None]] | None = None,
 ) -> LLMActionResult`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L826"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L868"
 >
 
 Streaming counterpart to `call_action()`. The fallback implementation forwards text chunks to the observer, buffers the complete response and validates exactly one action after the stream ends.
@@ -1792,7 +1792,7 @@ After observing the tool result, the model completes with:
     hooks: tuple[AgentHooks, ...] = (),
     tool_prompt_builder: Callable[[dict[str, BaseTool]], None] | None = None,
 ) -> Part`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L873"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L915"
 >
 
 Run the controlled multi-step inference loop used by `Agent`. The model declares typed intent; ProtoLink validates and executes tools or agent calls, feeds observations back to the model and stops on a final action or safety limit.
@@ -1923,7 +1923,7 @@ print(result.content)
     streaming: bool = False,
     event_callback: Callable | None = None,
 ) -> Part`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2539"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2752"
 >
 
 Blocking wrapper around `LLM.infer()` for scripts and synchronous command-line programs.
@@ -1973,7 +1973,7 @@ Blocking wrapper around `LLM.infer()` for scripts and synchronous command-line p
   signature={`use_history(
     history: ConversationHistory,
 ) -> ContextManager[ConversationHistory]`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L495"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L501"
 >
 
 Temporarily bind a conversation history to the current execution context. The binding uses `contextvars`, so concurrent asyncio tasks can share one LLM instance without sharing mutable messages.
@@ -2030,7 +2030,7 @@ with llm.use_history(customer_history):
     preserve_recent: int = 6,
     summary_max_tokens: int = 512,
 ) -> HistoryCompactionResult`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L680"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L722"
 >
 
 Compact the active history in place. `recent` and `tokens` are local operations; `summary` makes one isolated synchronous model call before replacing older messages.
@@ -2106,7 +2106,7 @@ print(report.to_dict())
     currency: str = "USD",
     enabled: bool = True,
 ) -> LLM`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L629"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L666"
 >
 
 Attach application-owned model limits and prices for inference metrics and optional aggregate cost enforcement.
@@ -2220,7 +2220,7 @@ This separation of reasoning from execution is what allows one inference loop to
     persist: bool = False,
     agent_name: str | None = None,
 ) -> str`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2369"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2582"
 >
 
 Build and store the complete runtime system prompt from base instructions, action mode, tools, discovered agents, flow context and application instructions.
@@ -2276,7 +2276,7 @@ Build and store the complete runtime system prompt from base instructions, actio
   signature={`set_system_prompt(
     system_prompt: str,
 ) -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2486"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2699"
 >
 
 Assign a new value to `llm.system_prompt`.
@@ -2309,7 +2309,7 @@ Assign a new value to `llm.system_prompt`.
   kind="abstract method"
   path="protolink.llms.base.LLM.validate_connection"
   signature={`validate_connection() -> bool`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2460"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2673"
 >
 
 Check whether the provider client, server, or local model can respond.
@@ -2366,8 +2366,10 @@ The adapter sends text to [Converse](https://docs.aws.amazon.com/boto3/latest/re
 or [ConverseStream](https://docs.aws.amazon.com/boto3/latest/reference/services/bedrock-runtime/client/converse_stream.html).
 Use `maxTokens`, `temperature`, `topP` and `stopSequences` in `model_params`.
 Tools and delegation use the portable JSON action protocol. Use the default
-mode, `tool_calling="auto"` or `"json"`. Streaming requires a complete
-message and reports usage from the final metadata event.
+mode, `tool_calling="auto"` or `"json"`. A response must finish with
+`end_turn` or `stop_sequence` before ProtoLink can dispatch an action.
+Treat streamed text as provisional until the message completes. Streaming
+reports usage from the final metadata event.
 `validate_connection()` probes CountTokens. A provider or role without
 CountTokens support can still allow inference.
 
@@ -2385,7 +2387,7 @@ CountTokens support can still allow inference.
     base_url: str | None = None,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/openai_client.py#L28"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/openai_client.py#L29"
 >
 
 OpenAI Responses API adapter with native function tools and native streamed tool-call events. Use it for the official OpenAI service or for a custom `base_url` that implements the Responses API, not merely Chat Completions.
@@ -2460,7 +2462,7 @@ llm = OpenAILLM(
     base_url: str | None = None,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/anthropic_client.py#L29"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/anthropic_client.py#L30"
 >
 
 Anthropic Messages API adapter with native `tool_use` actions and streamed tool-input deltas. The adapter derives both the separated system prompt and conversational messages from the supplied task-local `ConversationHistory`, converts ProtoLink tools to Anthropic tool schemas and keeps the provider's tool-use identifier in action metadata.
@@ -2591,7 +2593,7 @@ llm = GeminiLLM(model="gemini-3-flash-preview")
     supports_tool_calling: bool = True,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/deepseek_client.py#L30"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/deepseek_client.py#L31"
 >
 
 DeepSeek Chat Completions adapter implemented through the OpenAI SDK with DeepSeek's API root. It supports ordinary text calls, incremental content streams, native Chat Completions tool calls and streamed tool-argument deltas.
@@ -2653,7 +2655,7 @@ llm = DeepSeekLLM(model="deepseek-chat")
     supports_tool_calling: bool = True,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/grok_client.py#L33"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/grok_client.py#L34"
 >
 
 xAI Chat Completions adapter using direct synchronous and asynchronous HTTP clients. It builds OpenAI-style message and tool payloads, parses content or tool calls and normalizes usage metadata when the response includes it.
@@ -2784,7 +2786,7 @@ The inherited `model_params` property can be replaced with a dictionary, `set_sy
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/ollama_client.py#L30"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/ollama_client.py#L32"
 >
 
 Client for Ollama's `/api/chat` endpoint. It serializes `ConversationHistory` into Ollama messages and supports ordinary responses, streamed chunks, usage normalization and optional native tool events.
@@ -2884,7 +2886,7 @@ Use the exact tag installed on your server. The default-format fallback is trigg
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/llamacpp_client.py#L30"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/llamacpp_client.py#L31"
 >
 
 Direct client for a `llama-server` OpenAI-style Chat Completions endpoint. It talks to the server over HTTP without loading a model in the ProtoLink process, making it suitable when model lifecycle and hardware allocation belong to a separate service.
@@ -2947,7 +2949,7 @@ llm = LlamaCPPServerLLM(base_url="http://localhost:8080")
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/openai_compatible_client.py#L32"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/openai_compatible_client.py#L37"
 >
 
 Generic client for servers exposing `/v1/chat/completions` and `/v1/models`, including LocalAI and compatible custom services. Use it when the endpoint follows the Chat Completions protocol but is not the official OpenAI Responses API. Prefer `VLLMLLM` or `LMStudioLLM` when their conventional URL, credential environment variables and provider identity are useful.
@@ -3016,7 +3018,7 @@ llm = OpenAICompatibleLLM(
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/vllm_client.py#L10"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/vllm_client.py#L11"
 >
 
 Convenience specialization of `OpenAICompatibleLLM` for a separately managed vLLM server. It inherits the compatible adapter's direct and streamed Chat Completions requests, portable JSON action fallback, usage normalization, connection validation, custom headers, optional bearer authentication and opt-in native tools. The adapter itself does not install or import the `vllm` Python package.
@@ -3087,7 +3089,7 @@ llm = VLLMLLM(model="Qwen/Qwen3-8B")
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/openai_compatible_client.py#L338"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/openai_compatible_client.py#L364"
 >
 
 Convenience specialization of `OpenAICompatibleLLM` for LM Studio. It keeps the complete compatible-server behavior while supplying LM Studio's conventional URL, credential fallback and provider identity.
@@ -3226,7 +3228,7 @@ llm = create_llm(
     default_response: str = "Unprocessed generic mock response",
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/mock_client.py#L9"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/mock_client.py#L10"
 >
 
 Dependency-free deterministic adapter for tests, examples and offline runtime development. It implements the same `LLM` contract without network access, credentials, model files, or nondeterministic generation.

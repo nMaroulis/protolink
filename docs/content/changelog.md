@@ -89,6 +89,15 @@ Google Cloud or a private OAuth gateway through the usual LLM constructors.
 
 ### Fixed
 
+- Bedrock rejects truncated and filtered responses before tool dispatch,
+  even when the partial text forms a valid JSON action.
+- Authenticated gateway errors omit private response details from run reports.
+  Explicit model credentials reject conflicting SDK headers and Gemini endpoint
+  overrides before token lookup.
+- Ollama and llama.cpp server calls and health checks preserve the gateway
+  path prefix used for streaming.
+- In-memory expiry cleanup respects each namespace's lifetime. Refreshing
+  shared findings invalidates earlier expiry markers.
 - Concurrent calls sharing a `MockLLM` now see only the agents advertised in
   their own request's system message.
 - `RunHandle.spawn()` checks permissions in the parent request and rejects

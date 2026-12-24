@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
-from protolink.llms._streaming import _HTTPResponseError
+from protolink.llms._streaming import _HTTPResponseError, response_error
 from protolink.llms.actions import AgentCallAction, LLMActionResult, ToolCallAction, action_to_json
 from protolink.llms.base import ToolCallingMode
 from protolink.llms.history import ConversationHistory
@@ -193,7 +193,7 @@ class OllamaLLM(ServerLLM):
         try:
             connection.request(
                 method="POST",
-                url="/api/chat",
+                url=self._request_path("/api/chat"),
                 body=json.dumps(payload),
                 headers=self._request_headers(self.headers, secret),
             )
@@ -206,20 +206,23 @@ class OllamaLLM(ServerLLM):
 
         if response.status != 200:
             raise _HTTPResponseError(
-                f"Ollama API request failed with status {response.status}: {data}",
+                f"Ollama API request failed with status {response.status}" + (f": {data}" if secret is None else ""),
                 status_code=response.status,
                 body=data,
             )
 
+        private = secret is not None
         try:
             result = json.loads(data)
         except json.JSONDecodeError as e:
-            raise RuntimeError(f"Failed to decode Ollama response as JSON: {data}") from e
+            raise response_error("Failed to decode Ollama response as JSON", data, private=private) from (
+                None if private else e
+            )
 
         if not isinstance(result, dict):
-            raise RuntimeError(f"Unexpected Ollama response format: {result}")
+            raise response_error("Unexpected Ollama response format", result, private=private)
         if "error" in result:
-            raise RuntimeError(f"Ollama API returned an error: {result['error']}")
+            raise response_error("Ollama API returned an error", result["error"], private=private)
 
         return result
 
@@ -236,7 +239,11 @@ class OllamaLLM(ServerLLM):
                     raise
                 retried = True
         if "message" not in result or "content" not in result["message"]:
-            raise RuntimeError(f"Unexpected Ollama response format. Missing 'message' or 'content': {result}")
+            raise response_error(
+                "Unexpected Ollama response format. Missing 'message' or 'content'",
+                result,
+                private=self.auth is not None,
+            )
 
         return result
 
@@ -408,9 +415,11 @@ class OllamaLLM(ServerLLM):
             connection = self._new_connection(timeout=self.REQUEST_TIMEOUT)
             secret = self._resolve_secret()
             if secret is not None:
-                connection.request("GET", "/api/tags", headers=self._request_headers(self.headers, secret))
+                connection.request(
+                    "GET", self._request_path("/api/tags"), headers=self._request_headers(self.headers, secret)
+                )
             else:
-                connection.request("GET", "/api/tags")
+                connection.request("GET", self._request_path("/api/tags"))
             response = connection.getresponse()
             self._check_response(secret, response.status)
             if response.status != 200:
@@ -472,7 +481,7 @@ class OllamaLLM(ServerLLM):
             secret = self._resolve_secret()
             connection.request(
                 "POST",
-                (parsed.path.rstrip("/") + "/api/show") or "/api/show",
+                self._request_path("/api/show"),
                 body=json.dumps({"model": self.model}),
                 headers=self._request_headers(self.headers, secret),
             )

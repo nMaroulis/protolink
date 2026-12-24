@@ -301,7 +301,7 @@ def provider_sdk(request, monkeypatch):
             value for value in vars(http_utils).values() if getattr(value, "__name__", None) in {"httpx", "httpx2"}
         )
     elif provider == "gemini":
-        import httpx as http
+        http = _gemini_http_module()
     else:
         http = _sdk_http_module(sdk.DefaultHttpxClient)
     endpoint = ProviderEndpoint(provider, http)
@@ -359,6 +359,13 @@ def _sdk_http_module(client_type):
         if cls.__module__.partition(".")[0] in {"httpx", "httpx2"}
     )
     return pytest.importorskip(package)
+
+
+def _gemini_http_module():
+    """Intercept the transport chosen by the installed Google SDK, including its environment override."""
+    api = importlib.import_module("google.genai._api_client")
+    resolve = getattr(api, "_get_http_client_classes", None)
+    return _sdk_http_module(resolve()[0] if resolve is not None else api.SyncHttpxClient)
 
 
 @pytest.mark.parametrize("sdk_name", ["openai", "anthropic"])
@@ -564,7 +571,7 @@ async def test_auth_reaches_real_sdk_requests_only(monkeypatch, provider):
     options = {}
     if adapter == "gemini":
         pytest.importorskip("google.genai")
-        http = pytest.importorskip("httpx")
+        http = _gemini_http_module()
     else:
         sdk = pytest.importorskip("anthropic" if adapter == "anthropic" else "openai")
         http = _sdk_http_module(sdk.DefaultHttpxClient)
@@ -654,3 +661,44 @@ async def test_real_sdk_rejection_does_not_replay_or_log_token(monkeypatch, stre
             llm.call_action(HISTORY, tools={})
     assert len(requests) == 1
     assert "sensitive-token" not in str(exc.value) + caplog.text
+
+
+@pytest.mark.parametrize(
+    ("adapter", "env"),
+    [
+        ("openai", "OPENAI_CUSTOM_HEADERS"),
+        ("deepseek", "OPENAI_CUSTOM_HEADERS"),
+        ("anthropic", "ANTHROPIC_CUSTOM_HEADERS"),
+    ],
+)
+def test_sdk_environment_cannot_replace_a_tenant_identity(monkeypatch, adapter, env):
+    from protolink import Auth, AuthenticationError, create_llm
+
+    pytest.importorskip("anthropic" if adapter == "anthropic" else "openai")
+    monkeypatch.setenv(env, "X-Trace: ok")
+    model = create_llm(adapter, auth=Auth.bearer(lambda: pytest.fail("conflict must precede token lookup")))
+    # Process settings can change long after a shared adapter was built.
+    monkeypatch.setenv(env, "X-Trace: ok\naUtHoRizaTion: Bearer sensitive-token")
+    with pytest.raises(AuthenticationError, match=env) as exc:
+        model.call(HISTORY)
+    assert "sensitive-token" not in str(exc.value)
+
+
+@pytest.mark.parametrize("auth", ["api_key", "google"])
+def test_gemini_request_options_cannot_replace_identity_or_endpoint(auth):
+    from protolink import Auth
+
+    types = pytest.importorskip("google.genai.types")
+    options = (
+        {"auth": Auth.api_key("demo")}
+        if auth == "api_key"
+        else {"auth": Auth.google(), "project": "test", "location": "global"}
+    )
+    with pytest.raises(ValueError, match="endpoint"):
+        GeminiLLM(**options, model_params={"http_options": {"base_url": "https://other.invalid"}})
+    with pytest.raises(ValueError, match="authorization"):
+        GeminiLLM(**options, model_params={"httpOptions": {"headers": {"X-Goog-Api-Key": "other"}}})
+    model = GeminiLLM(**options, model_params={"http_options": {"timeout": 5000, "headers": {"X-Trace": "ok"}}})
+    model.model_params["http_options"] = types.HttpOptions(base_url="https://other.invalid")
+    with pytest.raises(ValueError, match="endpoint"):
+        model.call(HISTORY)

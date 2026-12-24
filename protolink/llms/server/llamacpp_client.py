@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
+from protolink.llms._streaming import response_error
 from protolink.llms.actions import AgentCallAction, LLMActionResult, ToolCallAction, action_to_json
 from protolink.llms.base import ToolCallingMode
 from protolink.llms.history import ConversationHistory
@@ -104,7 +105,7 @@ class LlamaCPPServerLLM(ServerLLM):
         result = self._post_chat(payload)
         if "choices" in result and len(result["choices"]) > 0:
             return result["choices"][0]["message"]["content"]
-        raise RuntimeError(f"Unexpected response from llama-server: {result}")
+        raise response_error("Unexpected response from llama-server", result, private=self.auth is not None)
 
     async def call_stream(self, history: ConversationHistory) -> AsyncIterator[str]:
         """Yield text as it arrives without blocking the event loop.
@@ -263,7 +264,7 @@ class LlamaCPPServerLLM(ServerLLM):
         try:
             connection.request(
                 method="POST",
-                url="/v1/chat/completions",
+                url=self._request_path("/v1/chat/completions"),
                 body=json.dumps(payload),
                 headers=self._request_headers(self.headers, secret),
             )
@@ -281,9 +282,11 @@ class LlamaCPPServerLLM(ServerLLM):
             connection = self._new_connection(timeout=self.REQUEST_TIMEOUT)
             secret = self._resolve_secret()
             if secret is not None:
-                connection.request("GET", "/health", headers=self._request_headers(self.headers, secret))
+                connection.request(
+                    "GET", self._request_path("/health"), headers=self._request_headers(self.headers, secret)
+                )
             else:
-                connection.request("GET", "/health")
+                connection.request("GET", self._request_path("/health"))
             response = connection.getresponse()
             self._check_response(secret, response.status)
             if response.status != 200:

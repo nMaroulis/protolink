@@ -184,7 +184,7 @@ This section provides a detailed API reference for the Storage module.
   kind="abstract class"
   path="protolink.storage.Storage"
   signature={`class Storage`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L7"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L10"
 >
 
 Define the synchronous, single-value persistence contract used by ProtoLink
@@ -224,7 +224,7 @@ or replace its complete value, load it, or delete it.
   signature={`save(
     data: Any,
 ) -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L16"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L19"
 >
 
 Persist the supplied value as the current contents of this storage namespace.
@@ -255,7 +255,7 @@ Persist the supplied value as the current contents of this storage namespace.
   kind="abstract method"
   path="protolink.storage.Storage.load"
   signature={`load() -> Any`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L25"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L28"
 >
 
 Load the current namespace value.
@@ -280,7 +280,7 @@ Load the current namespace value.
   signature={`update(
     data: Any,
 ) -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L34"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L37"
 >
 
 Update the namespace using backend-specific semantics. Both built-in
@@ -311,7 +311,7 @@ dictionary merge.
   kind="abstract method"
   path="protolink.storage.Storage.delete"
   signature={`delete() -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L43"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/base.py#L46"
 >
 
 Remove the current namespace value.
@@ -339,7 +339,7 @@ Remove the current namespace value.
     table_name: str = "storage",
     namespace: str = "default",
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L11"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L12"
 >
 
 Persist one JSON-serializable value per namespace in a small SQLite table.
@@ -407,7 +407,7 @@ creates the table when it is missing.
   signature={`save(
     data: Any,
 ) -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L53"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L64"
 >
 
 JSON-encode a value and insert or replace the row for the active namespace.
@@ -448,7 +448,7 @@ JSON-encode a value and insert or replace the row for the active namespace.
   kind="method"
   path="protolink.storage.SQLiteStorage.load"
   signature={`load() -> Any`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L66"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L69"
 >
 
 Read and JSON-decode the current namespace row.
@@ -484,7 +484,7 @@ Read and JSON-decode the current namespace row.
   signature={`update(
     data: Any,
 ) -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L79"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L91"
 >
 
 Replace the namespace value by calling `save(data)`. The operation is an upsert,
@@ -514,7 +514,7 @@ so it also creates a row that does not already exist.
   kind="method"
   path="protolink.storage.SQLiteStorage.delete"
   signature={`delete() -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L86"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/sqlite.py#L98"
 >
 
 Delete the row for the active namespace and commit the transaction.
@@ -548,9 +548,9 @@ Delete the row for the active namespace and commit the transaction.
     namespace: str = "default",
     ttl: int | None = None,
     store: dict[str, tuple[Any, float]] | None = None,
-    ttl_heap: list[tuple[float, str]] | None = None,
+    ttl_heap: list[tuple[float, str, float] | tuple[float, str]] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L10"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L17"
 >
 
 Keep arbitrary Python objects in a dictionary-backed namespace. Loads use
@@ -571,10 +571,11 @@ pushes a new expiration marker when TTL is enabled.
       Optional backing dictionary of values and last-touch timestamps. When
       omitted, all default instances share a class-level process store.
     </ApiField>
-    <ApiField name="ttl_heap" type="list[tuple[float, str]] | None" defaultValue="None">
-      Optional min-heap of expiration timestamps and namespaces. Pair a custom
-      store with its own heap whenever TTL is enabled; otherwise save/load
-      markers for the custom store enter the unrelated class-global heap.
+    <ApiField name="ttl_heap" type="list[tuple[float, str, float] | tuple[float, str]] | None" defaultValue="None">
+      A custom store gets a private expiry heap by default. To prune several wrappers
+      with one call, give them the same backing dictionary and heap. Start with an
+      empty list. Each new marker records the expiration, namespace and last touch.
+      Existing two-field markers are accepted for compatibility.
     </ApiField>
   </ApiFields>
 </ApiSection>
@@ -593,9 +594,8 @@ pushes a new expiration marker when TTL is enabled.
 <ApiCallout label="Shared objects and TTLs">
   Ordinary saves and loads retain object references. A shared lock protects
   individual operations on the dictionary and heap. Use <code>atomic_update()</code>
-  to change a value under that lock. <code>cleanup_expired()</code> applies the calling
-  instance's TTL while inspecting the shared heap, so instances sharing a
-  backing store should use one consistent TTL policy.
+  to change a value under that lock. Different namespaces can use different
+  TTLs on one heap. Use a consistent TTL for every wrapper of a single namespace.
 </ApiCallout>
 
 </ApiReference>
@@ -608,7 +608,7 @@ pushes a new expiration marker when TTL is enabled.
   signature={`save(
     data: Any,
 ) -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L59"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L71"
 >
 
 Store the object reference with the current wall-clock timestamp and, when TTL
@@ -638,7 +638,7 @@ is enabled, push its calculated expiration onto the heap.
   kind="method"
   path="protolink.storage.InMemoryStorage.load"
   signature={`load() -> Any`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L72"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L97"
 >
 
 Return the current object when present and unexpired. Successful reads refresh
@@ -670,7 +670,7 @@ time-since-save limit.
   signature={`update(
     data: Any,
 ) -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L100"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L113"
 >
 
 Replace or create the namespace value through `save(data)`, resetting its last
@@ -700,7 +700,7 @@ touch and expiration marker.
   kind="method"
   path="protolink.storage.InMemoryStorage.delete"
   signature={`delete() -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L112"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L133"
 >
 
 Remove the active namespace from the backing dictionary.
@@ -722,17 +722,18 @@ Remove the active namespace from the backing dictionary.
   kind="method"
   path="protolink.storage.InMemoryStorage.cleanup_expired"
   signature={`cleanup_expired() -> int`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L119"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/storage/memory.py#L141"
 >
 
-Pop elapsed heap markers and proactively remove entries whose latest stored
-timestamp is also older than the calling instance's TTL.
+Remove expired entries across the shared heap. A later write or read
+invalidates the earlier marker. Legacy two-field markers use the calling
+wrapper's TTL to check for a later touch.
 
 <ApiSection title="Returns">
   <ApiFields ariaLabel="InMemoryStorage.cleanup_expired return value">
     <ApiField name="removed" type="int">
       Number of backing-store entries deleted. Returns zero when the heap is
-      empty, TTL is disabled on the caller, or only stale markers were found.
+      empty or contains only future or stale markers.
     </ApiField>
   </ApiFields>
 </ApiSection>
@@ -1615,7 +1616,7 @@ cache.save({"messages": 4})
 # A successful load refreshes the five-minute idle timeout.
 value = cache.load()
 
-# Use the same backing store, heap and TTL policy when pruning shared entries.
+# Cleanup covers all namespaces sharing this store and heap.
 removed = cache.cleanup_expired()
 ```
 

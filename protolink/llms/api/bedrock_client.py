@@ -85,9 +85,20 @@ class BedrockLLM(APILLM):
             request["inferenceConfig"] = dict(self._model_params)
         return request
 
+    @staticmethod
+    def _require_complete(message: dict[str, Any]) -> None:
+        """Only completed text turns may become actions, even if a partial draft parses."""
+        reason = message.get("stopReason")
+        if reason in ("end_turn", "stop_sequence"):
+            return
+        if reason in ("guardrail_intervened", "content_filtered"):
+            raise RuntimeError("Bedrock blocked the response")
+        raise RuntimeError("Bedrock returned an incomplete or unsupported response")
+
     def _converse(self, history: ConversationHistory) -> tuple[str, dict[str, Any]]:
         request = self._request(history)
         result = self._sdk_call(lambda client: client.converse(**request))
+        self._require_complete(result)
         blocks = result["output"]["message"]["content"]
         return "".join(block.get("text", "") for block in blocks), result.get("usage", {})
 
@@ -103,10 +114,13 @@ class BedrockLLM(APILLM):
                 if any(key.endswith("Exception") for key in event):
                     raise RuntimeError("Bedrock stream failed")
                 if "messageStop" in event:
+                    self._require_complete(event["messageStop"])
                     stopped = True
                 if "metadata" in event:
                     usage.update(event["metadata"].get("usage", {}))
                 if text := event.get("contentBlockDelta", {}).get("delta", {}).get("text"):
+                    if stopped:
+                        raise RuntimeError("Bedrock stream continued after messageStop")
                     yield text
             if not stopped:
                 raise RuntimeError("Bedrock stream ended before messageStop")

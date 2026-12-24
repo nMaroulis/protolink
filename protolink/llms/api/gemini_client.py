@@ -124,6 +124,31 @@ class GeminiLLM(APILLM):
     # LLM calling (invocation)
     # ----------------------------------------------------------------------
 
+    def _check_endpoint(self) -> None:
+        """Check per-request HTTP settings as well as the client endpoint."""
+        super()._check_endpoint()
+        if self.auth is None:
+            return
+        for key in ("http_options", "httpOptions"):
+            options = self._model_params.get(key)
+            if options is None:
+                continue
+            if hasattr(options, "model_dump"):
+                options = options.model_dump(exclude_none=True)
+            if not isinstance(options, dict):
+                raise ValueError("Expected Gemini HTTP options as a mapping or HttpOptions")
+            self._check_headers(options.get("headers"))
+            for name, value in options.items():
+                if value is not None and name.replace("_", "").lower() in {
+                    "baseurl",
+                    "clientargs",
+                    "asyncclientargs",
+                    "httpxclient",
+                    "httpxasyncclient",
+                    "aiohttpclient",
+                }:
+                    raise ValueError("Configure the authenticated Gemini endpoint on the adapter, outside model_params")
+
     def call(self, history: ConversationHistory) -> str:
         """Generate a single non-streaming response from Gemini."""
         prompt = "\n".join(msg["content"] for msg in history.messages)

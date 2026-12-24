@@ -153,3 +153,39 @@ def test_invalid_publications_preserve_the_last_valid_version(stores):
         SharedMemory(object())
     with pytest.raises(ValueError, match="conflict_resolution"):
         SharedMemory(conflict_resolution="unsafe")
+
+
+def test_cleanup_respects_each_namespaces_own_expiry(monkeypatch):
+    clock = Mock()
+    monkeypatch.setattr("protolink.storage.memory.time", clock)
+    store, heap = {}, []
+    short = InMemoryStorage("short", ttl=2, store=store, ttl_heap=heap)
+    long = InMemoryStorage("long", ttl=10, store=store, ttl_heap=heap)
+    memory = SharedMemory(long)
+    clock.time.return_value = 0
+    short.save("cache")
+    memory.publish("active", 1, author="lead")
+    clock.time.return_value = 3
+    assert long.cleanup_expired() == 1
+    clock.time.return_value = 9
+    memory.publish("active", 2, author="lead")
+    clock.time.return_value = 12
+    assert short.cleanup_expired() == 0
+    assert memory.read("active").version == 2
+    clock.time.return_value = 23
+    assert short.cleanup_expired() == 1
+    assert memory.read("active") is None
+
+
+def test_private_storage_expiry_cannot_prune_another_store(monkeypatch):
+    clock = Mock()
+    monkeypatch.setattr("protolink.storage.memory.time", clock)
+    clock.time.return_value = 0
+    first = InMemoryStorage("shared-name", ttl=5, store={})
+    second = InMemoryStorage("shared-name", ttl=10, store={})
+    first.save("first")
+    second.save("second")
+    clock.time.return_value = 6
+    assert second.cleanup_expired() == 0
+    assert first.cleanup_expired() == 1
+    assert second.load() == "second"

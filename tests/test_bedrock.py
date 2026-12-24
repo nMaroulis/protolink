@@ -78,7 +78,11 @@ async def test_bedrock_closes_stream_and_client(monkeypatch):
     assert await anext(stream) == TEXT
     await stream.aclose()
     assert event_stream.close.call_count == client.close.call_count == 2
-    client.converse.return_value = {"output": {"message": {"content": [{"text": TEXT}]}}, "usage": USAGE}
+    client.converse.return_value = {
+        "output": {"message": {"content": [{"text": TEXT}]}},
+        "usage": USAGE,
+        "stopReason": "stop_sequence",
+    }
     assert await agent.invoke("test") == "verified"
     await llm.auth.aclose()
     session.close.assert_not_called()
@@ -99,3 +103,65 @@ def test_bedrock_fingerprint_covers_the_destination():
         return configuration_fingerprint(Agent(name="test", llm=llm, verbosity=0))
 
     assert fingerprint("eu-west-1") != fingerprint("us-east-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["max_tokens", "content_filtered", "guardrail_intervened", "tool_use", None])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_bedrock_never_dispatches_a_blocked_or_incomplete_action(reason, stream):
+    pytest.importorskip("boto3")
+    effects = []
+
+    def send():
+        effects.append(True)
+
+    text = json.dumps({"type": "tool_call", "tool": "send", "args": {}})
+    session = Mock()
+    client = session.client.return_value
+    client.converse.return_value = {
+        "output": {"message": {"content": [{"text": text}]}},
+        "stopReason": reason,
+    }
+    events = [{"contentBlockDelta": {"delta": {"text": text}}}]
+    if reason is not None:
+        events.append({"messageStop": {"stopReason": reason}})
+    client.converse_stream.return_value = {"stream": events}
+    agent = Agent(
+        name="billing", llm=BedrockLLM(model="demo", auth=Auth.aws(session=session)), tools=[send], verbosity=0
+    )
+    if stream:
+        result = await agent.start_run("send").result()
+        assert result.status == "failed"
+        client.converse_stream.assert_called_once()
+    else:
+        with pytest.raises(RuntimeError, match="Bedrock"):
+            await agent.invoke("send")
+        client.converse.assert_called_once()
+    assert not effects
+    client.close.assert_called_once()
+
+
+def test_bedrock_profile_auth_failure_is_terminal_and_private(monkeypatch):
+    from protolink import AuthenticationError
+
+    boto3 = pytest.importorskip("boto3")
+    from botocore.exceptions import ClientError
+
+    factory = Mock()
+    monkeypatch.setattr(boto3, "Session", factory)
+    model = BedrockLLM(model="demo", auth=Auth.aws(profile="engineering"))
+    factory.assert_not_called()
+    client = factory.return_value.client.return_value
+    client.converse.side_effect = ClientError(
+        {
+            "Error": {"Code": "ExpiredTokenException", "Message": "sensitive-token"},
+            "ResponseMetadata": {"HTTPStatusCode": 400},
+        },
+        "Converse",
+    )
+    with pytest.raises(AuthenticationError) as error:
+        model.call(HISTORY)
+    assert "sensitive-token" not in str(error.value)
+    factory.assert_called_once_with(profile_name="engineering")
+    client.converse.assert_called_once()
+    client.close.assert_called_once()

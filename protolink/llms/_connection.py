@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Iterator, Mapping
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from typing import Any
@@ -11,7 +12,12 @@ from protolink.security.credentials import Auth, AuthenticationError, _Secret, v
 
 _TOKENS = {"api_key", "bearer", "oauth2"}
 _HTTP = _TOKENS | {"headers", "basic"}
-_AUTH_HEADERS = {"authorization", "api-key", "x-api-key", "x-goog-api-key"}
+_AUTH_HEADERS = {"authorization", "api-key", "x-api-key", "x-goog-api-key", "proxy-authorization", "host"}
+_HEADER_ENV = {
+    "openai": "OPENAI_CUSTOM_HEADERS",
+    "deepseek": "OPENAI_CUSTOM_HEADERS",
+    "anthropic": "ANTHROPIC_CUSTOM_HEADERS",
+}
 _SUPPORTED = {
     "openai": _TOKENS | {"azure"},
     "anthropic": _TOKENS,
@@ -92,8 +98,9 @@ class ProviderConnection:
             raise TypeError("auth must be an outbound Auth instance")
         if auth.kind not in _SUPPORTED.get(provider, set()):
             raise ValueError(f"{provider} does not support Auth.{auth.kind}()")
-        if api_key is not None or any(k.lower() in _AUTH_HEADERS for k in (headers or {})):
+        if api_key is not None:
             raise ValueError("Choose auth, api_key or authorization headers, never combine them")
+        self._check_headers(headers)
         if auth.kind == "azure" and endpoint is None:
             raise ValueError("Auth.azure() requires an explicit Azure OpenAI base_url")
         if endpoint is not None:
@@ -102,15 +109,28 @@ class ProviderConnection:
         self._auth = auth
         self._check_endpoint()
 
+    @staticmethod
+    def _check_headers(headers: Any) -> None:
+        if headers is not None and (
+            not isinstance(headers, Mapping) or any(str(k).strip().lower() in _AUTH_HEADERS for k in headers)
+        ):
+            raise ValueError("Choose auth or authorization headers, never combine them")
+
     def _check_endpoint(self) -> None:
         if self.auth is None:
             return
         if getattr(self, "base_url", None) != self._endpoint:
             raise ValueError("Reconfigure authentication before changing the model endpoint")
         # Some SDKs allow per-call overrides through generation parameters.
-        extra = getattr(self, "_model_params", {}).get("extra_headers")
-        if isinstance(extra, Mapping) and any(str(k).lower() in _AUTH_HEADERS for k in extra):
-            raise ValueError("Choose auth or authorization headers, never combine them")
+        self._check_headers(getattr(self, "_model_params", {}).get("extra_headers"))
+        # SDKs merge custom headers from the process environment after
+        # building auth headers. Never silently replace a tenant's credential.
+        env = _HEADER_ENV.get(getattr(self, "provider", ""))
+        if env:
+            for line in os.environ.get(env, "").splitlines():
+                name, separator, _ = line.partition(":")
+                if separator and name.strip().lower() in _AUTH_HEADERS:
+                    raise AuthenticationError(f"Remove authentication or host overrides from {env} when using auth")
 
     def _resolve_secret(self) -> _Secret | None:
         self._check_endpoint()
@@ -124,6 +144,7 @@ class ProviderConnection:
         if secret is None:
             return headers
         self._check_endpoint()
+        self._check_headers(headers)
         extra = secret.value if isinstance(secret.value, dict) else {"Authorization": f"Bearer {secret.value}"}
         if {s.lower() for s in headers} & {s.lower() for s in extra}:
             raise AuthenticationError("Authentication conflicts with existing headers")
@@ -139,7 +160,12 @@ class ProviderConnection:
         secret = await self._resolve_async_secret()
         try:
             async with http_stream(
-                url, payload, headers=self._request_headers(headers, secret), timeout=timeout, provider=provider
+                url,
+                payload,
+                headers=self._request_headers(headers, secret),
+                timeout=timeout,
+                provider=provider,
+                private=secret is not None,
             ) as stream:
                 yield stream
         except _HTTPResponseError as error:

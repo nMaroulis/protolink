@@ -393,3 +393,121 @@ async def test_oauth_expiry_and_token_validation(monkeypatch):
     assert [r["Authorization"] for r in requests] == ["Bearer first", "Bearer second"]
     for _ in range(3):
         assert not (await auth.check()).authenticated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frame", ['{"error":"sensitive-token 500"}', '["sensitive-token"]', "sensitive-token"])
+async def test_gateway_error_frame_cannot_expose_credentials_or_trigger_retry(monkeypatch, caplog, frame):
+    http = pytest.importorskip("httpx2")
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return http.Response(200, content=f"data: {frame}\n\n")
+
+    client = http.AsyncClient
+    monkeypatch.setattr(http, "AsyncClient", lambda **kw: client(transport=http.MockTransport(respond), **kw))
+    model = OpenAICompatibleLLM(auth=Auth.bearer("sensitive-token"), base_url=GATEWAY)
+    agent = Agent(name="billing", llm=model, verbosity=0)
+    result = await agent.start_run("check").result()
+    assert result.status == "failed"
+    assert len(requests) == 1
+    assert "sensitive-token" not in repr(result.task.to_dict()) + caplog.text
+
+
+@pytest.mark.parametrize("provider", ["ollama", "llama.cpp-server"])
+def test_private_server_diagnostics_do_not_echo_credentials(monkeypatch, provider):
+    model = create_llm(provider, model="demo", base_url=GATEWAY, auth=Auth.bearer("sensitive-token"))
+    response = SimpleNamespace(status=200, read=lambda: b'{"error":"sensitive-token"}')
+    conn = SimpleNamespace(request=lambda **kw: None, getresponse=lambda: response, close=lambda: None)
+    monkeypatch.setattr(model, "_new_connection", lambda: conn)
+    with pytest.raises(RuntimeError) as error:
+        model.call(HISTORY)
+    assert "sensitive-token" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("provider", "chat", "probe"),
+    [
+        ("ollama", "/api/chat", "/api/tags"),
+        ("llama.cpp-server", "/v1/chat/completions", "/health"),
+    ],
+)
+def test_server_calls_and_probes_keep_the_tenant_gateway_prefix(monkeypatch, provider, chat, probe):
+    from unittest.mock import Mock
+
+    gateway = "https://gateway.example/teams/dispatch/"
+    model = create_llm(provider, model="demo", base_url=gateway, auth=Auth.bearer("demo-token"))
+    conn = Mock()
+    conn.getresponse.return_value.status = 200
+    conn.getresponse.return_value.read.return_value = (
+        b'{"message":{"content":"ok"},"choices":[{"message":{"content":"ok"}}]}'
+    )
+    monkeypatch.setattr(model, "_new_connection", lambda **kw: conn)
+    assert model.call(HISTORY) == "ok"
+    assert model.validate_connection()
+    generation, validation = conn.request.call_args_list
+    assert generation.kwargs["url"] == "/teams/dispatch" + chat
+    assert validation.args[1] == "/teams/dispatch" + probe
+    assert all(call.kwargs["headers"]["Authorization"] == "Bearer demo-token" for call in (generation, validation))
+
+
+@pytest.mark.asyncio
+async def test_swarm_delegates_only_the_explicitly_inherited_identity(monkeypatch):
+    from protolink import Swarm, SwarmBudget
+    from protolink.llms import MockLLM
+
+    calls = capture(monkeypatch)
+
+    async def token():
+        context = current_request_context()
+        assert "root_only" not in context
+        return context["worker_token"]
+
+    # Both specialists share an adapter. Concurrent submissions have distinct
+    # credentials and budgets even when model and worker objects are reused.
+    model = OpenAICompatibleLLM(auth=Auth.bearer(token), base_url=GATEWAY)
+    lead = Agent(name="lead", llm=MockLLM(default_response="checked"), verbosity=0)
+    workers = [Agent(name=name, llm=model, verbosity=0) for name in ("billing", "orders")]
+    team = Swarm([lead, *workers], strategy="parallel", budget=SwarmBudget(max_concurrency=1), memory="shared")
+
+    async def run(tenant):
+        with (
+            request_context({"root_only": "private", "worker_token": tenant}, inherit=["worker_token"]),
+            team.bind() as tracker,
+        ):
+            assert await team.invoke("Check payment", session_id=tenant) == "checked"
+            assert tracker.usage.llm_calls == 3
+
+    async with asyncio.timeout(5):
+        await asyncio.gather(run("south"), run("north"))
+    assert sorted(req["Authorization"] for req in calls) == ["Bearer north"] * 2 + ["Bearer south"] * 2
+
+
+@pytest.mark.asyncio
+async def test_google_default_credentials_refresh_once_for_concurrent_workers(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import Mock
+
+    google_auth = pytest.importorskip("google.auth")
+    transport = pytest.importorskip("google.auth.transport.requests")
+    credential = Mock(valid=False, token=None, expiry=None)
+
+    def refresh(request):
+        credential.token = "sensitive-token"
+        credential.expiry = (datetime.now(UTC) + timedelta(hours=1)).replace(tzinfo=None)
+        credential.valid = True
+
+    credential.refresh.side_effect = refresh
+    default = Mock(return_value=(credential, "project"))
+    request = Mock()
+    monkeypatch.setattr(google_auth, "default", default)
+    monkeypatch.setattr(transport, "Request", lambda: request)
+    async with Auth.google() as auth:
+        default.assert_not_called()
+        statuses = await asyncio.gather(*(auth.check() for _ in range(10)))
+        assert all(status.authenticated and status.expires_at > time.time() for status in statuses)
+        assert "sensitive-token" not in repr(statuses)
+    default.assert_called_once_with(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+    credential.refresh.assert_called_once_with(request)
+    request.session.close.assert_called_once()

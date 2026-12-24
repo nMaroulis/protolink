@@ -111,6 +111,10 @@ async def handle_ticket(tenant_vault, ticket, session_id):
 Resolve the caller and tenant in trusted application code. Use a distinct
 conversation and shared-memory session for each tenant. For a different model
 or endpoint per request, use [llm_factory](application-runtime.md#private-request-context-and-frozen-model-choices).
+A [swarm](swarm.md) worker receives only the private dependencies you list
+in `request_context(..., inherit=["vault"])`. Grant that access only to
+trusted local workers. Remote peers resolve their own credentials.
+
 A synchronous SDK call runs its async callback on a worker loop during
 inference. Use loop-independent clients there. For callbacks tied to your
 application's event loop, resolve the credential in an async model factory
@@ -225,6 +229,13 @@ location, including `global`. Custom `base_url` overrides are rejected in this m
 - Choose one of `auth=`, `api_key=` and static authorization headers.
   Keep credentials out of prompts, URLs, `model_params`, application logs and
   task metadata. Use HTTPS. Plain HTTP is permitted only for loopback testing.
+- With explicit `auth=`, remove authorization and host overrides from
+  `OPENAI_CUSTOM_HEADERS`, `ANTHROPIC_CUSTOM_HEADERS` and per-request settings.
+  Configure Gemini's destination on the adapter. Its generation settings can
+  still include HTTP timeouts and tracing headers.
+- When a gateway serves Ollama or llama.cpp under a prefix, include it in
+  `base_url`. For example, `https://gateway.example.com/team` sends Ollama
+  chat requests to `/team/api/chat` and health checks to `/team/api/tags`.
 - An authenticated model's serialized agent configuration records a
   reconnection marker. Restore it with `Agent.from_dict(saved, llm=model)`
   or `llm_factory=`. Reconnect the original cloud destination before resuming
