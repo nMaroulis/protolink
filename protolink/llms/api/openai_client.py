@@ -4,8 +4,8 @@ import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar
 
+from protolink.llms._connection import token_client
 from protolink.llms._deps import require_openai
-from protolink.llms._streaming import threaded_stream
 from protolink.llms.actions import LLMActionResult, action_to_json
 from protolink.llms.api.base import APILLM
 from protolink.llms.base import ToolCallingMode
@@ -18,6 +18,7 @@ from protolink.llms.tool_calling import (
     parse_json_arguments,
     should_include_agent_tools,
 )
+from protolink.security import Auth
 from protolink.tools import BaseTool
 from protolink.types import LLMProvider
 from protolink.utils.logging import get_logger
@@ -44,6 +45,7 @@ class OpenAILLM(APILLM):
         self,
         *,
         api_key: str | None = None,
+        auth: Auth | None = None,
         model: str | None = None,
         model_params: dict[str, Any] | None = None,
         base_url: str | None = None,
@@ -51,6 +53,7 @@ class OpenAILLM(APILLM):
     ) -> None:
         """Create the adapter with an optional runtime tool-calling policy.
 
+        Pass ``auth=`` instead of ``api_key=`` to resolve credentials lazily per request.
         ``tool_calling`` accepts ``auto``, ``native`` or ``json``. Omit it
         to preserve the adapter default; the option is never forwarded as
         a provider generation setting. See ``LLM.resolve_tool_calling``.
@@ -69,6 +72,16 @@ class OpenAILLM(APILLM):
 
         # Set OpenAI API Client
         openai, _, _ = require_openai()
+        self._bind_auth(self.provider, auth, base_url, api_key=api_key)
+        if auth is not None:
+            self._client_factory = lambda token: token_client(
+                openai,
+                self.provider,
+                base_url or "https://api.openai.com/v1",
+                token,
+                bearer=False,
+            )
+            return
         self._client = openai.OpenAI(
             api_key=api_key or os.getenv("OPENAI_API_KEY"),
             base_url=base_url,
@@ -83,7 +96,9 @@ class OpenAILLM(APILLM):
     def call(self, history: ConversationHistory) -> str:
         """Generate a single response from the model."""
         params = dict(self._model_params)
-        response = self._client.responses.create(model=self.model, input=history.messages, **params)
+        response = self._sdk_call(
+            lambda client: client.responses.create(model=self.model, input=history.messages, **params)
+        )
         return self._parse_output(response)
 
     async def call_stream(self, history: ConversationHistory) -> AsyncIterator[str]:
@@ -94,8 +109,8 @@ class OpenAILLM(APILLM):
         return on the worker. Text parsing happens on the caller's event loop.
         """
         params = dict(self._model_params)
-        async with threaded_stream(
-            lambda: self._client.responses.create(
+        async with self._sdk_stream(
+            lambda client: client.responses.create(
                 model=self.model,
                 input=history.messages,
                 stream=True,
@@ -148,7 +163,9 @@ class OpenAILLM(APILLM):
             params.setdefault("tool_choice", "auto")
             params.setdefault("parallel_tool_calls", False)
 
-        response = self._client.responses.create(model=self.model, input=history.messages, **params)
+        response = self._sdk_call(
+            lambda client: client.responses.create(model=self.model, input=history.messages, **params)
+        )
         return self._action_from_response(response)
 
     async def call_action_stream(
@@ -194,8 +211,8 @@ class OpenAILLM(APILLM):
         call_id: str | None = None
         function_item_ids: set[Any] = set()
 
-        async with threaded_stream(
-            lambda: self._client.responses.create(model=self.model, input=history.messages, stream=True, **params)
+        async with self._sdk_stream(
+            lambda client: client.responses.create(model=self.model, input=history.messages, stream=True, **params)
         ) as stream:
             async for event in stream:
                 self._raise_stream_error(event)
@@ -339,7 +356,7 @@ class OpenAILLM(APILLM):
     def validate_connection(self) -> bool:
         try:
             # Check that the configured model is available / accessible
-            self._client.models.retrieve(self.model)
+            self._sdk_call(lambda client: client.models.retrieve(self.model))
             return True
         except Exception as e:
             logger.warning(f"OpenAI connection validation failed for model {self.model}: {e}")

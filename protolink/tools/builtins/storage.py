@@ -9,13 +9,18 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from protolink.storage import Storage
+from protolink.storage import AtomicStorage, Storage
 from protolink.tools.builtins._integration import integration_tool
 from protolink.tools.prepared import PreparedTool
 
 _Key = Annotated[str, Field(min_length=1, max_length=256)]
 _Limit = Annotated[int, Field(ge=1, le=1000)]
 _Offset = Annotated[int, Field(ge=0)]
+_DELETE = object()
+
+
+class _MissingKeyError(LookupError):
+    """Abort a deletion without writing an empty namespace."""
 
 
 def _json_copy(value: Any, limit: int) -> Any:
@@ -48,20 +53,19 @@ def storage_tools(
         max_store_bytes: Maximum UTF-8 JSON bytes for the whole map, default 1 MiB.
         max_keys: Maximum stored keys, default 1,000.
 
-    Reuse the returned tools to share their lock. Reads/writes use the synchronous
-    Storage contract and complete without an asyncio suspension; adapters should
-    be fast. Updates load/save the whole map. Give this bundle exclusive ownership
-    of its namespace: Storage has no cross-process transaction or compare-and-swap
-    contract. Do not share it with Agent state or checkpoint storage. JSON null is
-    distinguished from a missing key by ``found``. Deleting a missing key is a no-op.
+    Updates load and save the entire map. AtomicStorage adapters serialize
+    each mutation across writers. With a basic Storage adapter, reuse a
+    single bundle to share its lock and give it exclusive namespace ownership.
+    Operations run synchronously, so use a fast adapter. Keep Agent state and
+    checkpoints in separate namespaces. JSON null is distinguished from a
+    missing key by ``found``. Deleting a missing key is a no-op.
     """
     for value in (max_value_bytes, max_store_bytes, max_keys):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError("Storage limits must be positive integers")
     lock = threading.RLock()
 
-    def load() -> dict[str, Any]:
-        raw = storage.load()
+    def checked_map(raw: Any) -> dict[str, Any]:
         if raw is None:
             return {}
         if not isinstance(raw, dict) or any(not isinstance(key, str) for key in raw):
@@ -70,10 +74,38 @@ def storage_tools(
             raise ValueError("Storage exceeds max_keys")
         return _json_copy(raw, max_store_bytes)
 
+    def mutate(key: str, value: Any = _DELETE) -> bool:
+        """Return whether the key existed when this write acquired its lock."""
+        exists = False
+
+        def transform(raw: Any) -> dict[str, Any]:
+            nonlocal exists
+            data = checked_map(raw)
+            exists = key in data
+            if value is _DELETE:
+                if not exists:
+                    raise _MissingKeyError
+                del data[key]
+                return data
+            data[key] = _json_copy(value, max_value_bytes)
+            if len(data) > max_keys:
+                raise ValueError("Storage would exceed max_keys")
+            return _json_copy(data, max_store_bytes)
+
+        with lock:
+            try:
+                if isinstance(storage, AtomicStorage):
+                    storage.atomic_update(transform)
+                else:
+                    storage.save(transform(storage.load()))
+            except _MissingKeyError:
+                return False
+        return exists
+
     async def get_value(key: _Key) -> dict[str, Any]:
         """Read a JSON value by key. found=false means absent; a stored null has found=true."""
         with lock:
-            data = load()
+            data = checked_map(storage.load())
             return {
                 "key": key,
                 "found": key in data,
@@ -83,31 +115,18 @@ def storage_tools(
     async def list_keys(prefix: str = "", offset: _Offset = 0, limit: _Limit = 100) -> dict[str, Any]:
         """List sorted keys with an optional literal prefix. Offsets can shift if the store changes."""
         with lock:
-            keys = sorted(key for key in load() if key.startswith(prefix))
+            keys = sorted(key for key in checked_map(storage.load()) if key.startswith(prefix))
             selected = keys[offset : offset + limit]
             end = offset + len(selected)
             return {"keys": selected, "next_offset": end if end < len(keys) else None}
 
     async def set_value(key: _Key, value: Any) -> dict[str, Any]:
         """Store or replace one JSON value. The exact key/value is previewed before authorization."""
-        with lock:
-            data = load()
-            exists = key in data
-            data[key] = _json_copy(value, max_value_bytes)
-            if len(data) > max_keys:
-                raise ValueError("Storage would exceed max_keys")
-            storage.save(_json_copy(data, max_store_bytes))
-            return {"key": key, "created": not exists}
+        return {"key": key, "created": not mutate(key, value)}
 
     async def delete_value(key: _Key) -> dict[str, Any]:
         """Delete exactly one key, preserving all other keys in the configured namespace."""
-        with lock:
-            data = load()
-            exists = key in data
-            if exists:
-                del data[key]
-                storage.save(data)
-            return {"key": key, "deleted": exists}
+        return {"key": key, "deleted": mutate(key)}
 
     def validate(arguments: dict[str, Any]) -> None:
         if "key" in arguments and (not arguments["key"].strip() or "\x00" in arguments["key"]):

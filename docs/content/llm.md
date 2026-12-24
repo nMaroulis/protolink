@@ -8,6 +8,8 @@ import ApiReference, {
 
 # LLMs
 
+See [LLM authentication](llm-auth.md) for cloud identities, OAuth, token callbacks and private gateway headers.
+
 Persistent application agents can use `Agent(llm_factory=...)` to resolve a provider lazily for each request.
 The factory reads frozen settings through `current_request_context()` and returns an LLM or model specification;
 native tool calling, streaming and session history use the normal inference loop. See
@@ -119,8 +121,9 @@ ProtoLink groups model backends into hosted APIs, model servers and in-process l
   <img src="https://raw.githubusercontent.com/abetlen/llama-cpp-python/main/docs/icon.svg" width="55" className="hover-icon" />
 </div>
 
-- **API** - calls a remote provider and normally requires an API key:
+- **API** adapters call a remote provider with an API key or a supported [outbound identity](llm-auth.md).
     - `OpenAILLM`: OpenAI Responses API, including native function tools and streamed tool-call events.
+    - `BedrockLLM`: AWS Converse and ConverseStream with IAM credentials and JSON actions.
     - `AnthropicLLM`: Anthropic Messages API, including native `tool_use` blocks.
     - `GeminiLLM`: Google GenAI API, including native function declarations.
     - `DeepSeekLLM`: DeepSeek Chat Completions API, with optional native tools.
@@ -171,6 +174,7 @@ ProtoLink requires only Pydantic; `mock` needs no extra.
 | Provider alias | Installation extra | Direct dependency |
 | --- | --- | --- |
 | `openai` | `protolink[openai]` | `openai` |
+| `bedrock` | `protolink[bedrock]` | `boto3` |
 | `anthropic` | `protolink[anthropic]` | `anthropic` |
 | `gemini` | `protolink[gemini]` | `google-genai` |
 | `huggingface` | `protolink[huggingface]` | `huggingface-hub` |
@@ -340,7 +344,7 @@ Known secrets in `RedactionPolicy.sensitive_values` are held back and masked acr
 
 Ollama, llama.cpp server, vLLM, LM Studio and generic OpenAI-compatible streams use asynchronous HTTP reads. Requests preserve custom headers, HTTPS URLs and base-path prefixes. Responses and their request-scoped clients close on completion, cancellation, callback failure, or provider errors. Ollama's `done` and SSE's `[DONE]` markers end the response without waiting for the server to close its connection. Invalid JSON and provider error frames fail the stream rather than silently discarding output.
 
-OpenAI, Anthropic, Gemini, DeepSeek, Hugging Face and local llama.cpp use their existing synchronous SDK iterators on a dedicated worker per stream. Opening, reading and closing happen on that worker; text callbacks run on the application's event loop. Only the next item is requested, so the adapter does not accumulate a background queue. Cancellation stops the async consumer promptly, but Python cannot interrupt an SDK read or model evaluation already executing: the worker closes the iterator after that operation returns or times out. Grok already uses asynchronous HTTP streaming.
+OpenAI, Anthropic, Bedrock, Gemini, DeepSeek, Hugging Face and local llama.cpp use their existing synchronous SDK iterators on a dedicated worker per stream. Opening, reading and closing happen on that worker; text callbacks run on the application's event loop. Only the next item is requested, so the adapter does not accumulate a background queue. Cancellation stops the async consumer promptly, but Python cannot interrupt an SDK read or model evaluation already executing: the worker closes the iterator after that operation returns or times out. Grok already uses asynchronous HTTP streaming.
 
 For direct streams, close the iterator if the consumer stops early:
 
@@ -638,9 +642,11 @@ This is especially useful for CLIs, dashboards and budget-aware agents that want
 
 ### Run-budget enforcement
 
-Model profiles are observational metadata. Run budgets are the separate enforcement mechanism.
+By default model prices are observational. If you set a cost limit on a
+[SwarmBudget](swarm.md#set-a-budget-for-the-whole-team), both per-million
+prices are required in the budget currency, even when metric events are disabled.
 
-If a `RunContext` carries a `RunBudget`, `LLM.infer()` enforces it through the default `BudgetEnforcer`. When an Agent executes a task, one task-local enforcer is shared by every infer part and explicit tool-call part, so counters do not reset between parts. A nested task gets its own scope and direct `LLM.infer()` calls still create an independent enforcer unless the advanced caller supplies `budget_enforcer=` explicitly.
+If a `RunContext` carries a `RunBudget`, `LLM.infer()` enforces it through the default `BudgetEnforcer`. When an Agent executes a task, one task-local enforcer is shared by every infer part and explicit tool-call part, so counters do not reset between parts. Supervised local children inherit the root enforcer. Independent tasks get a fresh enforcer. Direct `LLM.infer()` calls accept an explicit `budget_enforcer=` and honor an active aggregate budget.
 
 Pre-call limits such as `max_llm_calls` and `max_input_tokens` are checked before every physical provider attempt, including transient retries. `max_tool_calls` applies before explicit and model-selected tools execute; `max_output_tokens` is checked after provider usage or local estimates are available. Provider runtime is checked again after each request, including a final response. A tool or delegated call can already have committed a side effect when it returns, so ProtoLink records and injects that result before cancellation or runtime enforcement stops the next step. Warnings appear as `budget_warning` events and hard denials appear as `budget_exceeded` events.
 
@@ -691,7 +697,7 @@ print(response)
 - **`APILLM`** - base for API-hosted adapters.
 - **`ServerLLM`** - base for HTTP model servers.
 - **`LocalLLM`** - base for in-process local runtimes.
-- **Concrete implementations** - `OpenAILLM`, `AnthropicLLM`, `GeminiLLM`, `DeepSeekLLM`, `GrokLLM`, `HuggingFaceLLM`, `OllamaLLM`, `LlamaCPPServerLLM`, `LMStudioLLM`, `VLLMLLM`, `OpenAICompatibleLLM`, `LlamaCPPLocalLLM` and `MockLLM`.
+- **Concrete implementations** - `OpenAILLM`, `AnthropicLLM`, `BedrockLLM`, `GeminiLLM`, `DeepSeekLLM`, `GrokLLM`, `HuggingFaceLLM`, `OllamaLLM`, `LlamaCPPServerLLM`, `LMStudioLLM`, `VLLMLLM`, `OpenAICompatibleLLM`, `LlamaCPPLocalLLM` and `MockLLM`.
 
 :::
 
@@ -706,7 +712,7 @@ Each callable below keeps the scikit-learn-style layout: exact signature, explan
     provider: str | LLMProvider,
     **kwargs,
 ) -> LLM`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/factory.py#L122"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/factory.py#L128"
 >
 
 Create an LLM adapter without importing the selected provider until it is needed.
@@ -719,10 +725,10 @@ and `Agent(name="helper", llm="ollama:qwen3:4b")` use this same factory.
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="create_llm parameters">
     <ApiField name="provider" type="str | LLMProvider" required>
-      Provider alias or <code>provider:model</code> string. Supported aliases are <code>anthropic</code>, <code>deepseek</code>, <code>gemini</code>, <code>grok</code>, <code>huggingface</code>, <code>llama.cpp-local</code>, <code>llama.cpp-server</code>, <code>lmstudio</code>, <code>mock</code>, <code>ollama</code>, <code>openai</code>, <code>openai-compatible</code> and <code>vllm</code>.
+      Provider alias or <code>provider:model</code> string. Supported aliases are <code>anthropic</code>, <code>bedrock</code>, <code>deepseek</code>, <code>gemini</code>, <code>grok</code>, <code>huggingface</code>, <code>llama.cpp-local</code>, <code>llama.cpp-server</code>, <code>lmstudio</code>, <code>mock</code>, <code>ollama</code>, <code>openai</code>, <code>openai-compatible</code> and <code>vllm</code>.
     </ApiField>
     <ApiField name="**kwargs" type="Any">
-      Forwarded to the selected adapter constructor. Runtime keywords are also recognized:
+      Forwarded to the selected adapter constructor, including <code>auth</code> for hosted and server models. The factory also recognizes runtime keywords.
       <code>metrics_profile</code> configures model metrics after construction,
       <code>metrics_enabled</code> enables or disables their emission,
       <code>tool_calling</code> selects <code>auto</code>, <code>native</code> or <code>json</code> action acquisition and
@@ -825,7 +831,7 @@ Do not instantiate `LLM` directly. Use a concrete implementation such as `OpenAI
     reasoning: Literal["none", "low", "medium", "high"] = "none",
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L308"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L314"
 >
 
 Abstract provider-neutral model contract. Subclasses implement text generation and connection validation; the base class owns history binding, typed action parsing, inference orchestration, compaction and metrics.
@@ -910,7 +916,7 @@ Abstract provider-neutral model contract. Subclasses implement text generation a
     *,
     streaming: bool = False,
 ) -> str | AsyncIterator[str]`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L756"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L798"
 >
 
 Add one user message to the active history, then make a direct provider call.
@@ -962,7 +968,7 @@ async for chunk in llm.chat("Draft the introduction.", streaming=True):
   signature={`call(
     history: ConversationHistory,
 ) -> str`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L717"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L759"
 >
 
 Generate one complete text response from a conversation history. Concrete adapters translate the history into their provider’s request format.
@@ -1004,7 +1010,7 @@ Generate one complete text response from a conversation history. Concrete adapte
   signature={`call_stream(
     history: ConversationHistory,
 ) -> AsyncIterator[str]`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L731"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L773"
 >
 
 Start a streaming provider call and yield incremental text chunks.
@@ -1043,7 +1049,7 @@ Start a streaming provider call and yield incremental text chunks.
     agent_callback_available: bool = False,
     agent_cards: list[Any] | None = None,
 ) -> LLMActionResult`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L793"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L835"
 >
 
 Acquire one validated runtime action. The base implementation parses a JSON action from text; native-capable adapters override it and normalize provider tool calls into the same result type.
@@ -1096,7 +1102,7 @@ Acquire one validated runtime action. The base implementation parses a JSON acti
     agent_cards: list[Any] | None = None,
     chunk_callback: Callable[[str], Awaitable[None]] | None = None,
 ) -> LLMActionResult`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L826"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L868"
 >
 
 Streaming counterpart to `call_action()`. The fallback implementation forwards text chunks to the observer, buffers the complete response and validates exactly one action after the stream ends.
@@ -1249,8 +1255,8 @@ Direct tool tasks do not need model capability discovery.
 OpenAI, Anthropic, Gemini, DeepSeek and Grok use their adapters' declared native API contracts for automatic selection.
 The generic OpenAI-compatible, LM Studio, vLLM and llama.cpp adapters do not have a reliable portable metadata contract
 for the selected model and server configuration, so automatic selection uses JSON there. Set `"native"` when the
-application knows its model, template and server tool parser are configured appropriately. Hugging Face, MockLLM and
-RoutedLLM use JSON; requesting native mode on an adapter without native action support raises `ValueError`.
+application knows its model, template and server tool parser are configured appropriately. Bedrock, Hugging Face, MockLLM and
+RoutedLLM use JSON. Requesting native mode on an adapter without native action support raises `ValueError`.
 
 Capability metadata advertises a feature; it does not measure tool-choice or argument accuracy. It also does not prove
 that the inference backend can enforce JSON or a JSON Schema. Ollama's structured-output fallback remains a separate
@@ -1680,6 +1686,7 @@ The table shows existing defaults. Explicit `tool_calling` settings override tho
 | Ollama | JSON by default; native tools when explicitly enabled | JSON by default; native tool events when explicitly enabled | Keeps small/local model behavior simple unless tool support is known to work. |
 | llama.cpp server/local | JSON by default; native tools when explicitly enabled | JSON by default; native tool events when explicitly enabled | Reliability depends on the selected model and chat template. |
 | LM Studio / vLLM / OpenAI-compatible | JSON by default; native tools when explicitly enabled | JSON by default; native tool events when explicitly enabled | Dedicated subclasses provide conventional defaults and provider identity; the generic adapter covers LocalAI and compatible custom servers. |
+| AWS Bedrock | JSON actions over Converse | JSON actions over ConverseStream | Usage comes from the response or final metadata event. |
 | Hugging Face | JSON action fallback | Streamed JSON action text | The complete response is validated before dispatch. |
 
 ### Prompt selection
@@ -1785,7 +1792,7 @@ After observing the tool result, the model completes with:
     hooks: tuple[AgentHooks, ...] = (),
     tool_prompt_builder: Callable[[dict[str, BaseTool]], None] | None = None,
 ) -> Part`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L873"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L915"
 >
 
 Run the controlled multi-step inference loop used by `Agent`. The model declares typed intent; ProtoLink validates and executes tools or agent calls, feeds observations back to the model and stops on a final action or safety limit.
@@ -1916,7 +1923,7 @@ print(result.content)
     streaming: bool = False,
     event_callback: Callable | None = None,
 ) -> Part`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2539"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2752"
 >
 
 Blocking wrapper around `LLM.infer()` for scripts and synchronous command-line programs.
@@ -1966,7 +1973,7 @@ Blocking wrapper around `LLM.infer()` for scripts and synchronous command-line p
   signature={`use_history(
     history: ConversationHistory,
 ) -> ContextManager[ConversationHistory]`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L495"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L501"
 >
 
 Temporarily bind a conversation history to the current execution context. The binding uses `contextvars`, so concurrent asyncio tasks can share one LLM instance without sharing mutable messages.
@@ -2023,7 +2030,7 @@ with llm.use_history(customer_history):
     preserve_recent: int = 6,
     summary_max_tokens: int = 512,
 ) -> HistoryCompactionResult`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L680"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L722"
 >
 
 Compact the active history in place. `recent` and `tokens` are local operations; `summary` makes one isolated synchronous model call before replacing older messages.
@@ -2099,10 +2106,10 @@ print(report.to_dict())
     currency: str = "USD",
     enabled: bool = True,
 ) -> LLM`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L629"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L666"
 >
 
-Attach application-owned model limits and prices used for observational inference metrics.
+Attach application-owned model limits and prices for inference metrics and optional aggregate cost enforcement.
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="LLM configure metrics parameters">
@@ -2213,7 +2220,7 @@ This separation of reasoning from execution is what allows one inference loop to
     persist: bool = False,
     agent_name: str | None = None,
 ) -> str`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2369"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2582"
 >
 
 Build and store the complete runtime system prompt from base instructions, action mode, tools, discovered agents, flow context and application instructions.
@@ -2269,7 +2276,7 @@ Build and store the complete runtime system prompt from base instructions, actio
   signature={`set_system_prompt(
     system_prompt: str,
 ) -> None`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2486"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2699"
 >
 
 Assign a new value to `llm.system_prompt`.
@@ -2302,7 +2309,7 @@ Assign a new value to `llm.system_prompt`.
   kind="abstract method"
   path="protolink.llms.base.LLM.validate_connection"
   signature={`validate_connection() -> bool`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2460"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/base.py#L2673"
 >
 
 Check whether the provider client, server, or local model can respond.
@@ -2316,16 +2323,16 @@ Check whether the provider client, server, or local model can respond.
 </ApiSection>
 
 <ApiCallout label="Construction">
-  Current concrete adapters already call validation during initialization. Most implementations catch validation failures, log them and return <code>False</code> rather than failing construction.
+  Explicit <code>auth=</code> defers validation until requested. Legacy adapters may probe during initialization. Most implementations catch validation failures, log them and return <code>False</code> rather than failing construction.
 </ApiCallout>
 
 </ApiReference>
 
 ## API providers
 
-Hosted-provider adapters read credentials from their conventional environment variable when `api_key` is omitted. They all implement direct `call()`, `call_stream()` and `validate_connection()` methods and inherit `chat()`, history management, compaction, metrics and the controlled `infer()` loop.
+Pass [`auth=`](llm-auth.md) to use a private outbound identity. With no explicit identity, hosted adapters use their usual API key settings or SDK credential chain. They all implement direct `call()`, `call_stream()` and `validate_connection()` methods and inherit `chat()`, history management, compaction, metrics and the controlled `infer()` loop.
 
-OpenAI, Anthropic and Gemini always acquire actions through their provider-native function interface. DeepSeek and Grok use native Chat Completions tools by default but can be forced into portable JSON mode. Hugging Face supports direct and streamed text and uses the portable JSON-action protocol for inference.
+OpenAI, Anthropic and Gemini use native function tools by default. DeepSeek and Grok use native Chat Completions tools by default but can be forced into portable JSON mode. Hugging Face supports direct and streamed text and uses the portable JSON-action protocol for inference.
 
 - **OpenAI** - `OpenAILLM`, default model `gpt-4o-mini`, credential `OPENAI_API_KEY`.
 - **Anthropic** - `AnthropicLLM`, default model `claude-sonnet-4-20250514`, credential `ANTHROPIC_API_KEY`.
@@ -2333,6 +2340,38 @@ OpenAI, Anthropic and Gemini always acquire actions through their provider-nativ
 - **DeepSeek** - `DeepSeekLLM`, default model `deepseek-chat`, credential `DEEPSEEK_API_KEY`.
 - **Grok** - `GrokLLM`, default model `grok-4-latest`, credential `XAI_API_KEY` or `GROK_API_KEY`.
 - **Hugging Face** - `HuggingFaceLLM`, explicit model recommended, credential `HF_API_TOKEN`.
+- **AWS Bedrock** - `BedrockLLM`, explicit model required, default `Auth.aws()` credential chain.
+
+### BedrockLLM
+
+```python
+from protolink import Auth
+from protolink.llms.api import BedrockLLM
+
+model = BedrockLLM(
+    model="your-model-id",
+    region="eu-west-1",
+    auth=Auth.aws(),
+    model_params={"maxTokens": 512},
+)
+```
+
+Install `protolink[bedrock]`. The equivalent factory form is
+`create_llm("bedrock:your-model-id", region="eu-west-1")`.
+Pass a model ID or inference profile. An omitted region uses the boto3
+session's region. Omit `auth` for the default AWS chain or supply a
+[profile or session](llm-auth.md#aws-bedrock). The SDK signs each request.
+
+The adapter sends text to [Converse](https://docs.aws.amazon.com/boto3/latest/reference/services/bedrock-runtime/client/converse.html)
+or [ConverseStream](https://docs.aws.amazon.com/boto3/latest/reference/services/bedrock-runtime/client/converse_stream.html).
+Use `maxTokens`, `temperature`, `topP` and `stopSequences` in `model_params`.
+Tools and delegation use the portable JSON action protocol. Use the default
+mode, `tool_calling="auto"` or `"json"`. A response must finish with
+`end_turn` or `stop_sequence` before ProtoLink can dispatch an action.
+Treat streamed text as provisional until the message completes. Streaming
+reports usage from the final metadata event.
+`validate_connection()` probes CountTokens. A provider or role without
+CountTokens support can still allow inference.
 
 ### OpenAILLM
 
@@ -2342,12 +2381,13 @@ OpenAI, Anthropic and Gemini always acquire actions through their provider-nativ
   signature={`class OpenAILLM(
     *,
     api_key: str | None = None,
+    auth: Auth | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     base_url: str | None = None,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/openai_client.py#L28"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/openai_client.py#L29"
 >
 
 OpenAI Responses API adapter with native function tools and native streamed tool-call events. Use it for the official OpenAI service or for a custom `base_url` that implements the Responses API, not merely Chat Completions.
@@ -2359,6 +2399,9 @@ already been emitted. Native responses containing multiple tool calls are reject
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="OpenAILLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="api_key" type="str | None" defaultValue="None">
       OpenAI API key. Falls back to <code>OPENAI_API_KEY</code>.
     </ApiField>
@@ -2413,12 +2456,13 @@ llm = OpenAILLM(
   signature={`class AnthropicLLM(
     *,
     api_key: str | None = None,
+    auth: Auth | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     base_url: str | None = None,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/anthropic_client.py#L29"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/anthropic_client.py#L30"
 >
 
 Anthropic Messages API adapter with native `tool_use` actions and streamed tool-input deltas. The adapter derives both the separated system prompt and conversational messages from the supplied task-local `ConversationHistory`, converts ProtoLink tools to Anthropic tool schemas and keeps the provider's tool-use identifier in action metadata.
@@ -2427,6 +2471,9 @@ After ProtoLink executes a requested tool, the adapter uses that identifier to i
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="AnthropicLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="api_key" type="str | None" defaultValue="None">
       Anthropic API key. Falls back to <code>ANTHROPIC_API_KEY</code>.
     </ApiField>
@@ -2473,6 +2520,9 @@ llm = AnthropicLLM(
   signature={`class GeminiLLM(
     *,
     api_key: str | None = None,
+    auth: Auth | None = None,
+    project: str | None = None,
+    location: str | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     base_url: str | None = None,
@@ -2487,6 +2537,15 @@ Function-call parts are normalized into `ToolCallAction` or `AgentCallAction` be
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="GeminiLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
+    <ApiField name="project" type="str | None" defaultValue="None">
+      Google Cloud project ID required for <code>Auth.google()</code>.
+    </ApiField>
+    <ApiField name="location" type="str | None" defaultValue="None">
+      Google Cloud region or <code>global</code> for Vertex AI.
+    </ApiField>
     <ApiField name="api_key" type="str | None" defaultValue="None">
       Google API key. Falls back to <code>GEMINI_API_KEY</code>.
     </ApiField>
@@ -2527,13 +2586,14 @@ llm = GeminiLLM(model="gemini-3-flash-preview")
   signature={`class DeepSeekLLM(
     *,
     api_key: str | None = None,
+    auth: Auth | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     base_url: str | None = "https://api.deepseek.com",
     supports_tool_calling: bool = True,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/deepseek_client.py#L30"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/deepseek_client.py#L31"
 >
 
 DeepSeek Chat Completions adapter implemented through the OpenAI SDK with DeepSeek's API root. It supports ordinary text calls, incremental content streams, native Chat Completions tool calls and streamed tool-argument deltas.
@@ -2542,6 +2602,9 @@ Native action acquisition is enabled by default. Set `supports_tool_calling=Fals
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="DeepSeekLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="api_key" type="str | None" defaultValue="None">
       DeepSeek API key. Falls back to <code>DEEPSEEK_API_KEY</code>.
     </ApiField>
@@ -2585,13 +2648,14 @@ llm = DeepSeekLLM(model="deepseek-chat")
   signature={`class GrokLLM(
     *,
     api_key: str | None = None,
+    auth: Auth | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     base_url: str | None = None,
     supports_tool_calling: bool = True,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/grok_client.py#L33"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/api/grok_client.py#L34"
 >
 
 xAI Chat Completions adapter using direct synchronous and asynchronous HTTP clients. It builds OpenAI-style message and tool payloads, parses content or tool calls and normalizes usage metadata when the response includes it.
@@ -2600,6 +2664,9 @@ Native tools and streamed tool deltas are enabled by default. Disable `supports_
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="GrokLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="api_key" type="str | None" defaultValue="None">
       xAI key. Falls back to <code>XAI_API_KEY</code>, then <code>GROK_API_KEY</code>.
     </ApiField>
@@ -2643,6 +2710,7 @@ llm = GrokLLM(model="grok-4-latest")
   signature={`class HuggingFaceLLM(
     *,
     api_key: str | None = None,
+    auth: Auth | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     tool_calling: Literal["auto", "native", "json"] | None = None,
@@ -2656,6 +2724,9 @@ Pass an explicit Hub model identifier. The adapter streams text deltas and uses 
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="HuggingFaceLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="api_key" type="str | None" defaultValue="None">
       Hugging Face token. Falls back to <code>HF_API_TOKEN</code>.
     </ApiField>
@@ -2693,7 +2764,7 @@ llm = HuggingFaceLLM(model="your-org/your-chat-model")
 
 Server adapters connect to a model process over HTTP, whether that process runs on the same machine or on remote infrastructure. The server owns model loading and hardware resources; the ProtoLink adapter owns history serialization, request construction, streaming, action normalization, connection validation and integration with the shared inference loop.
 
-All server adapters inherit from `ServerLLM`. Their common configuration consists of a server URL, a model identifier
+All server adapters inherit from `ServerLLM` and accept [`auth=`](llm-auth.md) for private gateways. Their common configuration consists of a server URL, a model identifier
 understood by that server, optional generation parameters and the `tool_calling` runtime policy. The existing
 `supports_tool_calling` flag remains available. See [action acquisition](#selecting-native-tools-or-json-actions) for
 automatic discovery, explicit overrides and provider-specific capability limits.
@@ -2708,13 +2779,14 @@ The inherited `model_params` property can be replaced with a dictionary, `set_sy
   signature={`class OllamaLLM(
     *,
     base_url: str | None = None,
+    auth: Auth | None = None,
     headers: dict[str, str] | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/ollama_client.py#L30"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/ollama_client.py#L32"
 >
 
 Client for Ollama's `/api/chat` endpoint. It serializes `ConversationHistory` into Ollama messages and supports ordinary responses, streamed chunks, usage normalization and optional native tool events.
@@ -2729,6 +2801,9 @@ Use `model_params={"format": None}` to omit server formatting from the outset. A
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="OllamaLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="base_url" type="str | None" defaultValue="None">
       Ollama server root. Falls back to <code>OLLAMA_URL</code>; if neither is supplied, construction raises <code>ValueError</code>.
     </ApiField>
@@ -2804,13 +2879,14 @@ Use the exact tag installed on your server. The default-format fallback is trigg
   signature={`class LlamaCPPServerLLM(
     *,
     base_url: str | None = None,
+    auth: Auth | None = None,
     headers: dict[str, str] | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/llamacpp_client.py#L30"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/llamacpp_client.py#L31"
 >
 
 Direct client for a `llama-server` OpenAI-style Chat Completions endpoint. It talks to the server over HTTP without loading a model in the ProtoLink process, making it suitable when model lifecycle and hardware allocation belong to a separate service.
@@ -2819,6 +2895,9 @@ The adapter supports direct and streamed text calls. Native tool declarations ar
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="LlamaCPPServerLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="base_url" type="str | None" defaultValue="None">
       Server root. Resolution order is the argument, <code>LLAMACPP_SERVER_URL</code>, then <code>http://localhost:8080</code>.
     </ApiField>
@@ -2863,13 +2942,14 @@ llm = LlamaCPPServerLLM(base_url="http://localhost:8080")
     *,
     base_url: str | None = None,
     api_key: str | None = None,
+    auth: Auth | None = None,
     headers: dict[str, str] | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/openai_compatible_client.py#L32"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/openai_compatible_client.py#L37"
 >
 
 Generic client for servers exposing `/v1/chat/completions` and `/v1/models`, including LocalAI and compatible custom services. Use it when the endpoint follows the Chat Completions protocol but is not the official OpenAI Responses API. Prefer `VLLMLLM` or `LMStudioLLM` when their conventional URL, credential environment variables and provider identity are useful.
@@ -2878,6 +2958,9 @@ It supports custom headers, optional bearer authentication, direct and streamed 
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="OpenAICompatibleLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="base_url" type="str | None" defaultValue="None">
       Server root. Falls back to <code>OPENAI_COMPATIBLE_BASE_URL</code>, then <code>http://localhost:1234/v1</code>.
     </ApiField>
@@ -2929,12 +3012,13 @@ llm = OpenAICompatibleLLM(
     model: str,
     base_url: str | None = None,
     api_key: str | None = None,
+    auth: Auth | None = None,
     headers: dict[str, str] | None = None,
     model_params: dict[str, Any] | None = None,
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/vllm_client.py#L10"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/vllm_client.py#L11"
 >
 
 Convenience specialization of `OpenAICompatibleLLM` for a separately managed vLLM server. It inherits the compatible adapter's direct and streamed Chat Completions requests, portable JSON action fallback, usage normalization, connection validation, custom headers, optional bearer authentication and opt-in native tools. The adapter itself does not install or import the `vllm` Python package.
@@ -2943,6 +3027,9 @@ The model is required because it must match the identifier accepted by the runni
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="VLLMLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="model" type="str" required>
       Model identifier exposed by the vLLM server. It must match the served model name.
     </ApiField>
@@ -2995,13 +3082,14 @@ llm = VLLMLLM(model="Qwen/Qwen3-8B")
     *,
     base_url: str | None = None,
     api_key: str | None = None,
+    auth: Auth | None = None,
     headers: dict[str, str] | None = None,
     model: str | None = None,
     model_params: dict[str, Any] | None = None,
     supports_tool_calling: bool = False,
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/openai_compatible_client.py#L338"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/server/openai_compatible_client.py#L364"
 >
 
 Convenience specialization of `OpenAICompatibleLLM` for LM Studio. It keeps the complete compatible-server behavior while supplying LM Studio's conventional URL, credential fallback and provider identity.
@@ -3010,6 +3098,9 @@ Use the generic parent class when you want environment variables and labels that
 
 <ApiSection title="Parameters">
   <ApiFields ariaLabel="LMStudioLLM parameters">
+    <ApiField name="auth" type="Auth | None" defaultValue="None">
+      Optional outbound identity resolved when the model makes a request.
+    </ApiField>
     <ApiField name="base_url" type="str | None" defaultValue="None">
       Resolution order is the argument, <code>LMSTUDIO_URL</code>, then <code>http://localhost:1234/v1</code>.
     </ApiField>
@@ -3137,7 +3228,7 @@ llm = create_llm(
     default_response: str = "Unprocessed generic mock response",
     tool_calling: Literal["auto", "native", "json"] | None = None,
 )`}
-  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/mock_client.py#L9"
+  source="https://github.com/nMaroulis/protolink/blob/main/protolink/llms/mock_client.py#L10"
 >
 
 Dependency-free deterministic adapter for tests, examples and offline runtime development. It implements the same `LLM` contract without network access, credentials, model files, or nondeterministic generation.
@@ -3340,7 +3431,7 @@ else:
     print("LLM validation failed.")
 ```
 
-Concrete constructors currently perform their own validation during initialization. Calling the method explicitly is still useful for health checks and diagnostics after a server, credential, network, or model state may have changed.
+Models configured with `auth=` skip automatic validation, including during Agent construction. Calling the method explicitly is still useful for health checks and diagnostics after a server, credential, network, or model state may have changed.
 
 ## Error handling
 

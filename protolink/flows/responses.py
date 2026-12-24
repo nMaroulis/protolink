@@ -123,6 +123,7 @@ async def invoke_typed(
     session_id: str | None = None,
     budget: RunBudget | None = None,
     context: RunContext | None = None,
+    default_session_id: str | None = "invocation_session_id",
 ) -> ResponseT:
     """Run typed-response validation under one bounded local workflow scope."""
     flow = _TypedResponseFlow(submit, message, response_model, max_attempts)
@@ -132,7 +133,7 @@ async def invoke_typed(
         session_id=session_id,
         budget=budget,
         context=context,
-        default_session_id="invocation_session_id",
+        default_session_id=default_session_id,
     )
     await flow.execute(task)
     return flow.value

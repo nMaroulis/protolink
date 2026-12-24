@@ -77,6 +77,7 @@ class _AgentMixinBase(Protocol):
     yield_after_steps: int | None
     subagents: dict[str, Any]
     subagent_limits: SubagentLimits
+    _explicit_subagent_limits: bool
     _subagent_runs: dict[str, Any]
     _session_locks: dict[str, asyncio.Lock]
     _registry_heartbeat_interval: float | None

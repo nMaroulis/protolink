@@ -280,6 +280,7 @@ const flowSteps = [
 
 const quickLinks = [
   ['First agent', '/docs/getting-started'],
+  ['Agent swarms', '/docs/swarm'],
   ['A2A core', '/docs/a2a'],
   ['Knowledge and RAG', '/docs/rag'],
   ['Registry', '/docs/registry'],

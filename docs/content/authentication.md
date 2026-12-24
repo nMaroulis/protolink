@@ -10,6 +10,8 @@ import ApiReference, {
 
 # Authentication & Security
 
+To authenticate a model with Azure, AWS, Google Cloud or an OAuth gateway, see [LLM authentication](llm-auth.md). This page covers communication with agents.
+
 Protolink provides a pluggable, robust **Authentication & Security framework** designed to secure agent-to-agent and client-to-agent communication. This framework spans both the client side (lazily injecting credentials into outgoing requests) and the server side (extracting and validating credentials before route handlers are invoked).
 
 Whether you are communicating over stateless HTTP or establishing persistent

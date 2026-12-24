@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from typing import Any
 
+from protolink.agents._roster import bind_rosters, current_roster, local_agents
 from protolink.core.actions import RunAction
 from protolink.core.budget import BudgetEnforcer
 from protolink.core.cancellation import mark_task_canceled
@@ -18,6 +19,7 @@ from protolink.core.execution import execution_scope, shared_budget_scope
 from protolink.core.policy import inherited_policy_scope
 from protolink.core.request_context import _inherited_request_context
 from protolink.core.run_context import RunContext
+from protolink.core.swarm_budget import swarm_budget_scope
 from protolink.core.task import Task, TaskState
 from protolink.core.tool_errors import ToolRejectedError
 from protolink.tools import Tool
@@ -79,6 +81,8 @@ class SubagentSupervisor:
 
     def __init__(self, agent: Any, task: Task, budget: BudgetEnforcer) -> None:
         self.agent = agent
+        # A handle can spawn from outside the submitting caller's binding.
+        self.children = local_agents(agent)
         self.task = task
         self.context = RunContext.from_task(task)
         # Public RunHandle.spawn() may run in another caller task. Children
@@ -91,11 +95,17 @@ class SubagentSupervisor:
         self.handles: dict[str, SubagentHandle] = {}
         self.closed = False
         if self.root is self:
-            self.limits = agent.subagent_limits
+            roster = current_roster(agent)
+            self.limits = roster.limits if roster is not None else agent.subagent_limits
             self.semaphore = asyncio.Semaphore(self.limits.max_concurrency)
             durable = current_durable_run()
             self.count = durable.data.get("subagent_count", 0) if durable is not None else 0
             self.running = 0
+            self.discoveries: dict[str, str] = {}
+
+    async def spawn_from_handle(self, name: str, prompt: str) -> SubagentHandle:
+        """Authorize and start a handle's child under the owning run's bindings."""
+        return await asyncio.create_task(self.spawn(name, prompt), context=self._execution_context.copy())
 
     async def spawn(
         self,
@@ -109,7 +119,7 @@ class SubagentSupervisor:
     ) -> SubagentHandle:
         if self.closed:
             raise RuntimeError("The parent run has ended")
-        child = self.agent.subagents.get(name)
+        child = self.children.get(name)
         if child is None:
             raise ValueError(f"Unknown local subagent '{name}'")
         if name.casefold() in {item.casefold() for item in self.context.agent_chain}:
@@ -117,8 +127,6 @@ class SubagentSupervisor:
         limits = self.root.limits
         if self.depth + 1 > limits.max_depth:
             raise SubagentLimitError("Subagent nesting depth exceeded")
-        if self.depth and self.root.running >= limits.max_concurrency:
-            raise SubagentLimitError("Nested delegation has no free child slot; increase max_concurrency")
         durable = current_durable_run()
         if child.durability is not None and durable is None:
             raise DurableExecutionError("A durable local child requires a durable parent run")
@@ -141,6 +149,12 @@ class SubagentSupervisor:
                 self.context,
             )
             action_id = authorization.action.action_id
+        # Approval may have waited while the parent closed or another
+        # worker took the last slot. Reserve only after that final await.
+        if self.closed or self.root.closed:
+            raise RuntimeError("The parent run has ended")
+        if self.depth and self.root.running >= limits.max_concurrency:
+            raise SubagentLimitError("Nested delegation has no free child slot; increase max_concurrency")
         saved_child = durable.entry.get("child_task") if durable is not None and durable.entry is not None else None
         if saved_child is None and self.root.count >= limits.max_children:
             raise SubagentLimitError("Total subagent count exceeded")
@@ -247,10 +261,10 @@ async def subagent_scope(
     agent: Any, task: Task, budget: BudgetEnforcer
 ) -> AsyncGenerator[SubagentSupervisor | None, None]:
     current = _active.get()
-    if current is None and not agent.subagents:
+    if current is None and not local_agents(agent):
         yield None
         return
-    if current is not None and current.task.id == task.id:
+    if current is not None and current.task is task:
         yield current
         return
     supervisor = SubagentSupervisor(agent, task, budget)
@@ -269,6 +283,21 @@ async def subagent_scope(
 
 def current_subagent_supervisor() -> SubagentSupervisor | None:
     return _active.get()
+
+
+@contextmanager
+def remote_delegation_scope() -> Generator[None, None, None]:
+    """Keep local ownership and counters on the sending side of a swarm call.
+
+    RuntimeTransport runs in the caller's context. A remote tool is already
+    charged by the sender, so its receiver needs independent wire accounting.
+    """
+    token = _active.set(None)
+    try:
+        with bind_rosters(None), shared_budget_scope(None), swarm_budget_scope(None):
+            yield
+    finally:
+        _active.reset(token)
 
 
 def supervision_tools() -> list[Tool]:

@@ -9,8 +9,10 @@ from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, ClassVar
 
+from protolink.llms._connection import connection_config
 from protolink.llms.base import LLM
 from protolink.llms.history import ConversationHistory
+from protolink.llms.metrics import LLMModelProfile
 from protolink.llms.serialization import json_history_default
 
 
@@ -65,6 +67,7 @@ class RoutedLLM(LLM):
 
         def contract(model: LLM) -> dict[str, Any]:
             settings = {
+                **connection_config(model),
                 "parameters": model.model_params,
                 "reasoning": model._reasoning,
                 "base_url": getattr(model, "base_url", None),
@@ -97,6 +100,10 @@ class RoutedLLM(LLM):
         super().__setstate__(state)
         default_key = next(iter(self.models))
         self._selected = ContextVar(f"protolink_route_{id(self)}", default=default_key)
+
+    def _attempt_profile(self) -> LLMModelProfile | None:
+        """Use each candidate's prices, falling back to an explicit router profile."""
+        return self.models[self._selected.get()].metrics_profile or self.metrics_profile
 
     def call(self, history: ConversationHistory) -> str:
         """Generate plain action text through the selected adapter, with copied history."""
@@ -154,6 +161,10 @@ class RoutedLLM(LLM):
             finally:
                 self._selected.reset(token)
         raise RuntimeError("No routing candidate produced a response")
+
+    @property
+    def _defer_validation(self) -> bool:
+        return any(getattr(model, "_defer_validation", False) for model in self.models.values())
 
     def validate_connection(self) -> bool:
         """Explicitly validate every configured adapter; construction makes no calls."""

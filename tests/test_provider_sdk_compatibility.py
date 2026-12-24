@@ -301,7 +301,7 @@ def provider_sdk(request, monkeypatch):
             value for value in vars(http_utils).values() if getattr(value, "__name__", None) in {"httpx", "httpx2"}
         )
     elif provider == "gemini":
-        import httpx as http
+        http = _gemini_http_module()
     else:
         http = _sdk_http_module(sdk.DefaultHttpxClient)
     endpoint = ProviderEndpoint(provider, http)
@@ -359,6 +359,13 @@ def _sdk_http_module(client_type):
         if cls.__module__.partition(".")[0] in {"httpx", "httpx2"}
     )
     return pytest.importorskip(package)
+
+
+def _gemini_http_module():
+    """Intercept the transport chosen by the installed Google SDK, including its environment override."""
+    api = importlib.import_module("google.genai._api_client")
+    resolve = getattr(api, "_get_http_client_classes", None)
+    return _sdk_http_module(resolve()[0] if resolve is not None else api.SyncHttpxClient)
 
 
 @pytest.mark.parametrize("sdk_name", ["openai", "anthropic"])
@@ -550,3 +557,148 @@ def test_missing_provider_sdk_explains_optional_extra(monkeypatch, loader, packa
     monkeypatch.setattr(builtins, "__import__", import_without_provider)
     with pytest.raises(ImportError, match=rf"protolink\[{extra}\]"):
         loader()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "deepseek", "gemini", "vertex", "azure"])
+async def test_auth_reaches_real_sdk_requests_only(monkeypatch, provider):
+    """Use real SDK request construction, JSON parsing and streaming without network I/O."""
+    import time
+
+    from protolink import Auth, create_llm
+
+    adapter = {"vertex": "gemini", "azure": "openai"}.get(provider, provider)
+    options = {}
+    if adapter == "gemini":
+        pytest.importorskip("google.genai")
+        http = _gemini_http_module()
+    else:
+        sdk = pytest.importorskip("anthropic" if adapter == "anthropic" else "openai")
+        http = _sdk_http_module(sdk.DefaultHttpxClient)
+    endpoint = ProviderEndpoint(adapter, http)
+    transport = http.MockTransport(endpoint)
+    monkeypatch.setattr(http.Client, "_transport_for_url", lambda self, url: transport)
+    monkeypatch.setenv("OPENAI_API_KEY", "wrong")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "wrong")
+    monkeypatch.setenv("GEMINI_API_KEY", "wrong")
+    calls = []
+
+    def token():
+        calls.append(True)
+        return "identity-token"
+
+    identity = Auth.api_key(token)
+    if provider == "azure":
+
+        def issue(scope):
+            assert scope == "https://ai.azure.com/.default"
+            return SimpleNamespace(token=token(), expires_on=time.time() + 1800)
+
+        identity = Auth.azure(credential=SimpleNamespace(get_token=issue))
+        options["base_url"] = "https://demo.openai.azure.com/openai/v1/"
+    elif provider == "vertex":
+        credentials = pytest.importorskip("google.oauth2.credentials").Credentials("identity-token")
+        identity = Auth.google(credential=credentials)
+        options.update(project="demo", location="europe-west1")
+    elif provider == "anthropic":
+        identity = Auth.bearer(token)
+    llm = create_llm(f"{adapter}:offline", auth=identity, **options)
+    assert not calls and not endpoint.requests
+    assert llm.call_action(HISTORY, tools={}).action.content == ANSWER
+    assert (await llm.call_action_stream(HISTORY, tools={})).action.content == ANSWER
+    assert len(endpoint.requests) == 2
+    assert len(calls) == {"azure": 1, "vertex": 0}.get(provider, 2)
+    for request, body in endpoint.requests:
+        assert "identity-token" not in str(body) and "wrong" not in str(dict(request.headers))
+        if provider == "gemini":
+            assert request.headers["x-goog-api-key"] == "identity-token"
+        else:
+            assert request.headers["authorization"] == "Bearer identity-token"
+        if provider == "azure":
+            assert request.url.host == "demo.openai.azure.com"
+            assert request.url.path == "/openai/v1/responses"
+        if provider == "vertex":
+            assert request.url.host == "europe-west1-aiplatform.googleapis.com"
+            assert "/projects/demo/locations/europe-west1/" in request.url.path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_sdk", ["huggingface"], indirect=True)
+async def test_huggingface_bearer_rotates_and_stays_on_model_router(provider_sdk):
+    from protolink import Auth
+
+    tokens = iter(["hf_first", "hf_second"])
+    llm = HuggingFaceLLM(model="org/model", auth=Auth.bearer(lambda: next(tokens)))
+    assert llm.call(HISTORY) == ANSWER
+    assert "".join([piece async for piece in llm.call_stream(HISTORY)]) == ANSWER
+    requests = [request for request, _ in provider_sdk.endpoint.requests]
+    assert [r.headers["Authorization"] for r in requests] == ["Bearer hf_first", "Bearer hf_second"]
+    llm.model = "https://other.invalid"
+    with pytest.raises(ValueError, match="model ID"):
+        llm.call(HISTORY)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_real_sdk_rejection_does_not_replay_or_log_token(monkeypatch, stream, caplog):
+    from protolink import Auth, AuthenticationError
+
+    sdk = pytest.importorskip("openai")
+    http = _sdk_http_module(sdk.DefaultHttpxClient)
+    requests = []
+
+    def reject(request):
+        requests.append(request)
+        return http.Response(401, json={"error": {"message": "expired sensitive-token"}})
+
+    transport = http.MockTransport(reject)
+    monkeypatch.setattr(http.Client, "_transport_for_url", lambda self, url: transport)
+    llm = OpenAILLM(model="demo", auth=Auth.bearer("sensitive-token"))
+    with pytest.raises(AuthenticationError, match="401") as exc:
+        if stream:
+            await llm.call_action_stream(HISTORY, tools={})
+        else:
+            llm.call_action(HISTORY, tools={})
+    assert len(requests) == 1
+    assert "sensitive-token" not in str(exc.value) + caplog.text
+
+
+@pytest.mark.parametrize(
+    ("adapter", "env"),
+    [
+        ("openai", "OPENAI_CUSTOM_HEADERS"),
+        ("deepseek", "OPENAI_CUSTOM_HEADERS"),
+        ("anthropic", "ANTHROPIC_CUSTOM_HEADERS"),
+    ],
+)
+def test_sdk_environment_cannot_replace_a_tenant_identity(monkeypatch, adapter, env):
+    from protolink import Auth, AuthenticationError, create_llm
+
+    pytest.importorskip("anthropic" if adapter == "anthropic" else "openai")
+    monkeypatch.setenv(env, "X-Trace: ok")
+    model = create_llm(adapter, auth=Auth.bearer(lambda: pytest.fail("conflict must precede token lookup")))
+    # Process settings can change long after a shared adapter was built.
+    monkeypatch.setenv(env, "X-Trace: ok\naUtHoRizaTion: Bearer sensitive-token")
+    with pytest.raises(AuthenticationError, match=env) as exc:
+        model.call(HISTORY)
+    assert "sensitive-token" not in str(exc.value)
+
+
+@pytest.mark.parametrize("auth", ["api_key", "google"])
+def test_gemini_request_options_cannot_replace_identity_or_endpoint(auth):
+    from protolink import Auth
+
+    types = pytest.importorskip("google.genai.types")
+    options = (
+        {"auth": Auth.api_key("demo")}
+        if auth == "api_key"
+        else {"auth": Auth.google(), "project": "test", "location": "global"}
+    )
+    with pytest.raises(ValueError, match="endpoint"):
+        GeminiLLM(**options, model_params={"http_options": {"base_url": "https://other.invalid"}})
+    with pytest.raises(ValueError, match="authorization"):
+        GeminiLLM(**options, model_params={"httpOptions": {"headers": {"X-Goog-Api-Key": "other"}}})
+    model = GeminiLLM(**options, model_params={"http_options": {"timeout": 5000, "headers": {"X-Trace": "ok"}}})
+    model.model_params["http_options"] = types.HttpOptions(base_url="https://other.invalid")
+    with pytest.raises(ValueError, match="endpoint"):
+        model.call(HISTORY)

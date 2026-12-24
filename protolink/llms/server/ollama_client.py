@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
-from protolink.llms._streaming import _HTTPResponseError, http_stream
+from protolink.llms._streaming import _HTTPResponseError, response_error
 from protolink.llms.actions import AgentCallAction, LLMActionResult, ToolCallAction, action_to_json
 from protolink.llms.base import ToolCallingMode
 from protolink.llms.history import ConversationHistory
@@ -20,6 +20,8 @@ from protolink.llms.tool_calling import (
     parse_json_arguments,
     should_include_agent_tools,
 )
+from protolink.security import Auth
+from protolink.security.credentials import _Secret
 from protolink.tools import BaseTool
 from protolink.types import LLMProvider
 from protolink.utils.logging import get_logger
@@ -53,6 +55,7 @@ class OllamaLLM(ServerLLM):
         self,
         *,
         base_url: str | None = None,
+        auth: Auth | None = None,
         headers: dict[str, str] | None = None,
         model: str | None = None,
         model_params: dict[str, Any] | None = None,
@@ -60,6 +63,10 @@ class OllamaLLM(ServerLLM):
         tool_calling: ToolCallingMode | None = None,
     ) -> None:
         """Configure Ollama generation and runtime action acquisition.
+
+        Pass ``auth=`` for a protected server. Credentials are resolved per
+        request, including capability discovery. Omit it to keep using
+        ``headers`` or the ``OLLAMA_API_KEY`` environment variable.
 
         ``tool_calling="auto"`` reads cached model capabilities from
         ``/api/show``. ``native`` and ``json`` explicitly select the protocol.
@@ -86,12 +93,13 @@ class OllamaLLM(ServerLLM):
         )
 
         self.base_url = resolved_base_url
+        self._bind_auth(self.provider, auth, self.base_url, headers=headers)
 
-        if headers is None:
+        if headers is None and auth is None:
             api_key = os.getenv("OLLAMA_API_KEY")
             headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
-        self.headers = {"Content-Type": "application/json", **headers}
+        self.headers = {"Content-Type": "application/json", **(headers or {})}
         self._json_format_unavailable_for: tuple[str, str] | None = None
 
         # Initialize the client
@@ -107,7 +115,8 @@ class OllamaLLM(ServerLLM):
         self._port = parsed.port or (443 if parsed.scheme == "https" else 80)
 
         # Non-blocking validation - just log if connection fails
-        _ = self.validate_connection()
+        if auth is None:
+            _ = self.validate_connection()
 
     # ----------------------------------------------------------------------
     # LLM calling (invocation)
@@ -145,11 +154,7 @@ class OllamaLLM(ServerLLM):
         """
         if error.status_code != 501 or payload.get("format") != "json" or "format" in self._model_params:
             return False
-        try:
-            response = json.loads(error.body)
-        except json.JSONDecodeError:
-            return False
-        if not isinstance(response, dict) or response.get("error") != "structured output is unavailable":
+        if not self._format_unavailable(error.body):
             return False
         self._json_format_unavailable_for = (self.base_url, self.model)
         payload.pop("format")
@@ -165,38 +170,59 @@ class OllamaLLM(ServerLLM):
         connection_type = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
         return connection_type(self._host, self._port, timeout=self._CHAT_TIMEOUT if timeout is None else timeout)
 
+    @staticmethod
+    def _format_unavailable(body: str) -> bool:
+        try:
+            response = json.loads(body)
+        except json.JSONDecodeError:
+            return False
+        return isinstance(response, dict) and response.get("error") == "structured output is unavailable"
+
+    def _check_response(self, secret: _Secret | None, status: int, body: str = "") -> None:
+        # Preserve format negotiation without exposing any other gateway diagnostics.
+        if secret is not None and status == 501 and self._format_unavailable(body):
+            raise _HTTPResponseError(
+                "Ollama format unavailable", status_code=status, body='{"error":"structured output is unavailable"}'
+            ) from None
+        super()._check_response(secret, status, body)
+
     def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Send one chat request, close its connection and validate the envelope."""
+        secret = self._resolve_secret()
         connection = self._new_connection()
         try:
             connection.request(
                 method="POST",
-                url="/api/chat",
+                url=self._request_path("/api/chat"),
                 body=json.dumps(payload),
-                headers=self.headers,
+                headers=self._request_headers(self.headers, secret),
             )
 
             response = connection.getresponse()
             data = response.read().decode("utf-8")
+            self._check_response(secret, response.status, data)
         finally:
             connection.close()
 
         if response.status != 200:
             raise _HTTPResponseError(
-                f"Ollama API request failed with status {response.status}: {data}",
+                f"Ollama API request failed with status {response.status}" + (f": {data}" if secret is None else ""),
                 status_code=response.status,
                 body=data,
             )
 
+        private = secret is not None
         try:
             result = json.loads(data)
         except json.JSONDecodeError as e:
-            raise RuntimeError(f"Failed to decode Ollama response as JSON: {data}") from e
+            raise response_error("Failed to decode Ollama response as JSON", data, private=private) from (
+                None if private else e
+            )
 
         if not isinstance(result, dict):
-            raise RuntimeError(f"Unexpected Ollama response format: {result}")
+            raise response_error("Unexpected Ollama response format", result, private=private)
         if "error" in result:
-            raise RuntimeError(f"Ollama API returned an error: {result['error']}")
+            raise response_error("Ollama API returned an error", result["error"], private=private)
 
         return result
 
@@ -213,7 +239,11 @@ class OllamaLLM(ServerLLM):
                     raise
                 retried = True
         if "message" not in result or "content" not in result["message"]:
-            raise RuntimeError(f"Unexpected Ollama response format. Missing 'message' or 'content': {result}")
+            raise response_error(
+                "Unexpected Ollama response format. Missing 'message' or 'content'",
+                result,
+                private=self.auth is not None,
+            )
 
         return result
 
@@ -233,7 +263,7 @@ class OllamaLLM(ServerLLM):
         retried = False
         while True:
             try:
-                async with http_stream(
+                async with self._http_stream(
                     f"{self.base_url.rstrip('/')}/api/chat",
                     payload,
                     headers=self.headers,
@@ -335,7 +365,7 @@ class OllamaLLM(ServerLLM):
 
         output_text: list[str] = []
         native_action: ToolCallAction | AgentCallAction | None = None
-        async with http_stream(
+        async with self._http_stream(
             f"{self.base_url.rstrip('/')}/api/chat",
             payload,
             headers=self.headers,
@@ -379,13 +409,19 @@ class OllamaLLM(ServerLLM):
     # ----------------------------------------------------------------------
 
     def validate_connection(self) -> bool:
-        """Validate Ollama deamon connectivity and model availability."""
+        """Validate Ollama daemon connectivity via the tags endpoint."""
         connection: http.client.HTTPConnection | None = None
         try:
             connection = self._new_connection(timeout=self.REQUEST_TIMEOUT)
-            connection.request("GET", "/api/tags")
+            secret = self._resolve_secret()
+            if secret is not None:
+                connection.request(
+                    "GET", self._request_path("/api/tags"), headers=self._request_headers(self.headers, secret)
+                )
+            else:
+                connection.request("GET", self._request_path("/api/tags"))
             response = connection.getresponse()
-
+            self._check_response(secret, response.status)
             if response.status != 200:
                 logger.error(f"Ollama unhealthy (HTTP {response.status})")
                 return False
@@ -442,15 +478,18 @@ class OllamaLLM(ServerLLM):
         connection_type = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
         connection = connection_type(parsed.hostname or "", parsed.port, timeout=5)
         try:
+            secret = self._resolve_secret()
             connection.request(
                 "POST",
-                (parsed.path.rstrip("/") + "/api/show") or "/api/show",
+                self._request_path("/api/show"),
                 body=json.dumps({"model": self.model}),
-                headers=self.headers,
+                headers=self._request_headers(self.headers, secret),
             )
             response = connection.getresponse()
             body = response.read()
             if response.status != 200:
+                if response.status == 401 and secret is not None and self.auth is not None:
+                    self.auth._invalidate(secret)
                 return None
             payload = json.loads(body)
             capabilities = payload.get("capabilities") if isinstance(payload, dict) else None

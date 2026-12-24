@@ -10,6 +10,7 @@ from protolink.llms.metrics import LLMModelProfile
 
 class LLMProvider(StrEnum):
     ANTHROPIC = "anthropic"
+    BEDROCK = "bedrock"
     DEEPSEEK = "deepseek"
     GEMINI = "gemini"
     GROK = "grok"
@@ -34,6 +35,7 @@ class LLMFactory:
 
     _clients: ClassVar[dict[str, type[LLM] | str]] = {
         LLMProvider.ANTHROPIC.value: "protolink.llms.api.anthropic_client.AnthropicLLM",
+        LLMProvider.BEDROCK.value: "protolink.llms.api.bedrock_client.BedrockLLM",
         LLMProvider.DEEPSEEK.value: "protolink.llms.api.deepseek_client.DeepSeekLLM",
         LLMProvider.GEMINI.value: "protolink.llms.api.gemini_client.GeminiLLM",
         LLMProvider.GROK.value: "protolink.llms.api.grok_client.GrokLLM",
@@ -58,8 +60,9 @@ class LLMFactory:
                 (e.g., "openai", "ollama", "lmstudio", "vllm"), or a
                 "provider:model" string. Only the first colon separates the
                 provider; the model's case, tags, paths and further colons are retained.
-            **kwargs: Additional provider constructor arguments. ProtoLink
-                runtime options such as ``metrics_profile``,
+            **kwargs: Additional provider constructor arguments, including
+                optional outbound ``auth=Auth.azure()`` or other credentials.
+                ProtoLink runtime options such as ``metrics_profile``,
                 ``metrics_enabled``, ``tool_calling``, ``max_parse_failures``
                 and ``max_tool_corrections`` are consumed by
                 the factory and are not forwarded to provider request options.
@@ -89,6 +92,9 @@ class LLMFactory:
                 raise ValueError("Specify the model either in 'provider:model' or model=, not both")
             kwargs["model"] = model
 
+        if "auth" in kwargs and provider_key in {"mock", "llama.cpp-local"}:
+            if kwargs.pop("auth") is not None:
+                raise ValueError(f"{provider_key} runs in process and does not support auth")
         client_class = cls._resolve_client(provider_key)
         llm = client_class(**kwargs)
         if tool_calling is not None:
@@ -120,9 +126,10 @@ class LLMFactory:
 
 
 def create_llm(provider: str | LLMProvider, **kwargs) -> LLM:
-    """
-    Convenience function to create an LLM client.
+    """Build an LLM from a provider alias or a "provider:model" string.
 
-    See LLMFactory.create for details.
+    Pass the same connection arguments as the adapter constructor, including
+    an optional outbound identity such as ``auth=Auth.api_key(env="MODEL_KEY")``.
+    See LLMFactory.create for additional runtime settings.
     """
     return LLMFactory.create(provider, **kwargs)

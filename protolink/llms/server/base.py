@@ -1,9 +1,11 @@
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
+from protolink.llms._connection import ProviderConnection
 from protolink.llms.base import LLM, LLMType, ToolCallingMode
 
 
-class ServerLLM(LLM):
+class ServerLLM(ProviderConnection, LLM):
     """
     Base class for server-backed LLM implementations.
 
@@ -74,6 +76,10 @@ class ServerLLM(LLM):
         merged_params = model_params or {}
         super().__init__(model=model, model_params=merged_params, tool_calling=tool_calling)
         self._supports_tool_calling = supports_tool_calling
+
+    def _request_path(self, route: str) -> str:
+        """Preserve the gateway prefix for http.client just as for streaming URLs."""
+        return urlsplit(self.base_url).path.rstrip("/") + route
 
     def validate_connection(self) -> bool:
         """Validate LLM Server connection - to be implemented by subclasses."""

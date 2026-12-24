@@ -6,6 +6,12 @@ From a checkout with ProtoLink installed:
 
 ```bash
 python examples/progressive_control.py
+python examples/llm_auth_gateway.py
+python examples/llm_auth_cloud.py
+python examples/swarm.py
+python examples/swarm_registry.py
+python examples/swarm_investigation.py
+python examples/swarm_invoices.py
 python examples/subagents.py
 python examples/durable_execution.py
 python examples/harness_controls.py
@@ -65,6 +71,41 @@ with the optional `protolink[mcp]` extra. See the [guide](progressive-control.md
 ## Example Scripts
 
 The repository includes several **standalone example scripts** that demonstrate specific Protolink capabilities:
+
+### Model authentication
+
+[`llm_auth_gateway.py`](https://github.com/nMaroulis/protolink/blob/main/examples/llm_auth_gateway.py)
+serves an offline Chat Completions gateway. Two support teams share an agent
+with a different private token and conversation per request.
+
+[`llm_auth_cloud.py`](https://github.com/nMaroulis/protolink/blob/main/examples/llm_auth_cloud.py)
+previews cloud connections. Opt in with `--live` to draft a shipment update
+through Microsoft Foundry, Bedrock, Vertex AI or an enterprise OAuth gateway.
+See [setup and environment variables](llm-auth.md#run-a-live-example).
+
+### Agent swarms
+
+[`swarm.py`](https://github.com/nMaroulis/protolink/blob/main/examples/swarm.py)
+follows a shipment request from customer support through a planner to a warehouse
+tool. It prints each member's allowed peers, shows the live calls and checks the
+receipt for the stock lookup. The scripted models build their replies from
+the returned data.
+
+[`swarm_registry.py`](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_registry.py)
+uses a named shipping service in a running registry.
+
+[`swarm_investigation.py`](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_investigation.py)
+joins synthetic billing, usage and support records. An agent publishes a
+new finding, two peers repeat their checks for the affected accounts and
+a verifier checks the results before the leader responds.
+
+[`swarm_invoices.py`](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_invoices.py)
+imports invoices into a task board, reassigns blocked work and uses
+supervised dispatch to compare invoice amounts to purchase orders. The
+coordinator produces a typed list of exceptions for human review.
+
+All four examples work offline with the base package. See the
+[swarm guide](swarm.md) for strategies, shared memory, routing and cost controls.
 
 ### FastAPI application runtime
 

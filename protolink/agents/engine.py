@@ -14,7 +14,12 @@ from contextvars import ContextVar, Token
 from functools import wraps
 from typing import Any
 
-from protolink.agents.subagents import current_subagent_supervisor, subagent_scope
+from protolink.agents._roster import current_roster, local_agents
+from protolink.agents.subagents import (
+    current_subagent_supervisor,
+    remote_delegation_scope,
+    subagent_scope,
+)
 from protolink.core.actions import RunAction
 from protolink.core.budget import BudgetDecision, BudgetEnforcer, BudgetExceededError
 from protolink.core.cancellation import ActiveTaskExecution, CancellationToken, mark_task_canceled
@@ -38,6 +43,7 @@ from protolink.core.policy import (
     ApprovalRequiredError,
 )
 from protolink.core.run_context import RunContext
+from protolink.core.swarm_budget import current_swarm_budget
 from protolink.core.task import TaskState
 from protolink.core.tool_errors import ToolRejectedError
 from protolink.core.workers import sync_execution_scope
@@ -95,14 +101,26 @@ async def _budgeted_task_stream(source: AsyncIterator[Any], task: Task, context:
     """
     from protolink.core.execution import current_workflow_budget
 
-    budget = _current_task_budget(task) or current_workflow_budget() or BudgetEnforcer(context)
+    inherited = _current_task_budget(task)
+    budget = inherited or current_workflow_budget() or BudgetEnforcer(context)
+    # Keep one timeout per advancement on the outer stream. Calling code
+    # may wait between events or close the stream from a different task.
+    aggregate = current_swarm_budget() if inherited is None else None
+    if aggregate is not None and aggregate.budget.max_runtime_seconds is None:
+        aggregate = None
     try:
         while True:
             token = _active_task_budget.set((task.id, budget))
             try:
-                event = await anext(source)
+                async with aggregate._deadline() if aggregate is not None and not task.is_terminal else nullcontext():
+                    event = await anext(source)
             except StopAsyncIteration:
                 return
+            except BudgetExceededError as exc:
+                await record_task_blocker(task, exc)
+                if not task.is_terminal:
+                    task.fail(str(exc))
+                raise
             finally:
                 _active_task_budget.reset(token)
             yield event
@@ -171,7 +189,13 @@ class AgentExecutionMixin(_AgentMixinBase):
             with execution_scope(task), durable_run_scope(self, task, budget) as durable:
                 if durable is not None:
                     durable.check_continuation()
-                async with subagent_scope(self, task, budget):
+                aggregate = current_swarm_budget()
+                if aggregate is not None and (denied := aggregate._check()):
+                    raise BudgetExceededError(denied)
+                async with (
+                    aggregate._deadline() if aggregate is not None else nullcontext(),
+                    subagent_scope(self, task, budget),
+                ):
                     result = await self.handle_task(task)
             self._persist_task_snapshot(result)
             return result
@@ -201,7 +225,15 @@ class AgentExecutionMixin(_AgentMixinBase):
         """
         from protolink.core.events import TaskStatusUpdateEvent
 
-        if self.durability is not None or self.subagents or current_durable_run() is not None:
+        # A swarm member with only a custom unary handler must still use that
+        # handler when it is a leaf in a broadcast or directed topology.
+        use_custom_handler = (
+            current_roster(self) is not None
+            and type(self).handle_task is not AgentExecutionMixin.handle_task
+            and type(self).handle_task_streaming is AgentExecutionMixin.handle_task_streaming
+            and type(self)._handle_task_streaming_impl is AgentExecutionMixin._handle_task_streaming_impl
+        )
+        if self.durability is not None or local_agents(self) or current_durable_run() is not None or use_custom_handler:
             from protolink.core.durable import durable_streaming_scope
 
             async def managed_stream():
@@ -357,6 +389,9 @@ class AgentExecutionMixin(_AgentMixinBase):
                 async for event in stream:
                     yield event
         except asyncio.CancelledError as exc:
+            if not owner:
+                # The outer stream translates its deadline into a failure.
+                raise
             protocol_cancellation = execution.token.is_cancelled
             mark_task_canceled(task, self._cancellation_reason(exc, execution.token))
             self._persist_task_snapshot(task)
@@ -364,7 +399,7 @@ class AgentExecutionMixin(_AgentMixinBase):
                 raise
             yield self._canceled_status_event(task, execution)
         finally:
-            if not task.is_terminal:
+            if owner and not task.is_terminal:
                 mark_task_canceled(task, "Streaming consumer closed before task completion")
                 self._persist_task_snapshot(task)
             if self.telemetry:
@@ -850,7 +885,7 @@ class AgentExecutionMixin(_AgentMixinBase):
 
         supervisor = current_subagent_supervisor()
         if (self.durability is not None and current_durable_run() is None) or (
-            self.subagents and (supervisor is None or supervisor.task.id != task.id)
+            local_agents(self) and (supervisor is None or supervisor.task.id != task.id)
         ):
             return await self.run_task(task)
 
@@ -871,6 +906,10 @@ class AgentExecutionMixin(_AgentMixinBase):
             self._persist_task_snapshot(result)
             return result
         except asyncio.CancelledError as exc:
+            if not owner:
+                # The owning run distinguishes a budget deadline from a
+                # caller cancellation before committing a terminal state.
+                raise
             protocol_cancellation = execution.token.is_cancelled
             mark_task_canceled(task, self._cancellation_reason(exc, execution.token))
             self._persist_task_snapshot(task)
@@ -1195,6 +1234,10 @@ class AgentExecutionMixin(_AgentMixinBase):
         tool_name, args, call_id = tc.tool_name, tc.args, tc.call_id
         self._logger.debug(f"Executing tool: {tool_name}")
         tool = self.tools.get(tool_name)
+        if getattr(tool, "_protolink_supervision_tool", False):
+            roster = current_roster(self)
+            if roster is not None and not roster.limits.background:
+                tool = None
         from protolink.agents.worker_tools import WorkerTool, execute_worker_tool
 
         if isinstance(tool, WorkerTool):
@@ -1515,26 +1558,33 @@ class AgentExecutionMixin(_AgentMixinBase):
             else self.tools
         )
 
+        roster = current_roster(self)
+        local = local_agents(self)
+        if roster is not None:
+            query, inference_tools = await roster.prepare_inference(
+                original_query, query, inference_tools, active_context, emit_inference_event
+            )
+
         # Discovery is an optional prompt affordance. An unavailable registry
         # must not take down otherwise-local inference.
         discovered = []
         if self.card.capabilities.delegation:
             try:
-                discovered = await self.discover_agents()
+                discovered = await roster.remote_cards() if roster is not None else await self.discover_agents()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self._logger.warning(f"Agent discovery failed; continuing inference without delegation targets: {exc}")
                 discovered = []
 
-            local_cards = [child.card for child in self.subagents.values()]
+            local_cards = [roster.peer_card(child) if roster is not None else child.card for child in local.values()]
             local_names = {card.name.casefold() for card in local_cards}
             discovered = [card for card in discovered if card.name.casefold() not in local_names] + local_cards
             ancestor_names = {name.strip().casefold() for name in active_context.agent_chain}
             discovered = [
                 agent
                 for agent in discovered
-                if (agent.name in self.subagents or agent.url != self.card.url)
+                if (agent.name in local or agent.url != self.card.url)
                 and agent.name.strip().casefold() not in ancestor_names
             ]
             agent_cards_list = [
@@ -1584,7 +1634,7 @@ class AgentExecutionMixin(_AgentMixinBase):
             """Prepare tool actions and enforce this agent's runtime policy."""
             with suppress_runtime_events():
                 if action.kind == "tool.call":
-                    tool = self.tools.get(action.name)
+                    tool = inference_tools.get(action.name)
                     if tool is None:
                         raise ValueError(f"Tool {action.name} not found")
                     arguments = action.payload.get("arguments", {})
@@ -2165,10 +2215,14 @@ class AgentExecutionMixin(_AgentMixinBase):
                     f"Delegation cycle detected: agent '{agent_name}' already appears in the ancestor chain ({chain})."
                 )
 
-        if agent_name in self.subagents:
+        local = local_agents(self)
+        if agent_name in local:
             durable = current_durable_run()
             if durable is None or durable.entry is None:
-                payload = validate_delegation_request(agent_name, action, payload, [self.subagents[agent_name].card])
+                child = local[agent_name]
+                roster = current_roster(self)
+                card = roster.peer_card(child) if roster is not None else child.card
+                payload = validate_delegation_request(agent_name, action, payload, [card])
             supervisor = current_subagent_supervisor()
             if supervisor is None:
                 raise RuntimeError("Local subagent delegation requires run_task or start_run")
@@ -2183,12 +2237,17 @@ class AgentExecutionMixin(_AgentMixinBase):
 
         # Resolve and validate from one filtered lookup. A registry catalog is
         # checked again at dispatch because it can differ from the prompt snapshot.
-        cards = await self.discover_agents(filter_by={"name": agent_name})
+        roster = current_roster(self)
+        cards = (
+            await roster.remote_cards(agent_name)
+            if roster is not None
+            else await self.discover_agents(filter_by={"name": agent_name})
+        )
         target = next((card for card in cards if card.name == agent_name), None)
         if target is not None:
             payload = validate_delegation_request(agent_name, action, payload, [target])
             agent_url = target.url
-        elif self.registry_client is not None:
+        elif roster is not None or self.registry_client is not None:
             raise ToolRejectedError(
                 f"Agent '{agent_name}' is no longer advertised by the registry.",
                 code="unknown_agent",
@@ -2213,10 +2272,13 @@ class AgentExecutionMixin(_AgentMixinBase):
             recorder = DelegationRecorder(parent_task, child_context, parent_action_id)
             result_task = task
             try:
-                if _accepts_keyword_argument(self.call_agent, "event_sink"):
-                    result_task = await self.call_agent(agent_url, task, event_sink=recorder)
-                else:
-                    result_task = await self.call_agent(agent_url, task)
+                # A transported peer owns its own directory, including when
+                # the transport happens to run in this process.
+                with remote_delegation_scope() if roster is not None else nullcontext():
+                    if _accepts_keyword_argument(self.call_agent, "event_sink"):
+                        result_task = await self.call_agent(agent_url, task, event_sink=recorder)
+                    else:
+                        result_task = await self.call_agent(agent_url, task)
             except asyncio.CancelledError:
                 self._schedule_delegated_cancellation(
                     agent_url,

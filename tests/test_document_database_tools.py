@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 import zipfile
+from contextlib import closing
 
 import pytest
 
@@ -20,7 +21,7 @@ def agent(*tools, **options):
 @pytest.fixture
 def database(tmp_path):
     path = tmp_path / "db #&?.sqlite"
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.executescript(
             "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL); "
             "INSERT INTO items VALUES (1, 'café'), (2, 'second'), (3, 'third'); "
@@ -78,7 +79,7 @@ async def test_sqlite_authorizer_denies_writes_and_escape_statements(database, s
     with pytest.raises(sqlite3.Error):
         await backend.query(sql=sql)
     assert (await backend.query(sql="SELECT count(*) FROM items"))["rows"] == [[3]]
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
 
 

@@ -58,7 +58,10 @@ from protolink.core.report_diff import (
 )
 from protolink.core.request_context import current_request_context, request_context
 from protolink.core.run_context import RunBudget, RunContext
+from protolink.core.shared_memory import MemoryConflict, MemoryEntry, SharedMemory
+from protolink.core.swarm_budget import SwarmBudget, SwarmBudgetTracker, SwarmUsage, current_swarm_budget
 from protolink.core.task import TaskExecutionError
+from protolink.core.task_board import BoardTask, BoardTaskStatus, TaskBoard
 
 __all__ = [
     "ALL_RUN_REPORT_SECTIONS",
@@ -71,6 +74,8 @@ __all__ = [
     "ApprovalHandler",
     "ApprovalRequest",
     "ApprovalRequiredError",
+    "BoardTask",
+    "BoardTaskStatus",
     "BudgetDecision",
     "BudgetDecisionEffect",
     "BudgetEnforcer",
@@ -81,6 +86,8 @@ __all__ = [
     "CapabilityPolicy",
     "EventSink",
     "InMemoryEventSink",
+    "MemoryConflict",
+    "MemoryEntry",
     "Policy",
     "PolicyDecision",
     "PolicyEffect",
@@ -100,7 +107,12 @@ __all__ = [
     "RunReportSection",
     "RunReportSource",
     "RunReportTolerance",
+    "SharedMemory",
+    "SwarmBudget",
+    "SwarmBudgetTracker",
+    "SwarmUsage",
     "TaskAlreadyRunningError",
+    "TaskBoard",
     "TaskCancellationError",
     "TaskCancellationRequest",
     "TaskExecutionError",
@@ -113,6 +125,7 @@ __all__ = [
     "assert_run_matches",
     "collect_tool_evidence",
     "current_request_context",
+    "current_swarm_budget",
     "diff_run_reports",
     "normalize_run_report",
     "request_context",

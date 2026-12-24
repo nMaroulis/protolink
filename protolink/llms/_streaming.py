@@ -22,6 +22,11 @@ class _HTTPResponseError(RuntimeError):
         self.body = body
 
 
+def response_error(message: str, detail: Any, *, private: bool) -> RuntimeError:
+    """Keep echoed credentials out of errors, retry decisions and run reports."""
+    return RuntimeError(message if private else f"{message}: {detail}")
+
+
 @asynccontextmanager
 async def http_stream(
     url: str,
@@ -30,6 +35,7 @@ async def http_stream(
     headers: dict[str, str],
     timeout: float,
     provider: str,
+    private: bool = False,
 ) -> AsyncGenerator[AsyncIterator[dict[str, Any]], None]:
     """Open an async NDJSON/SSE response and close it on every exit path.
 
@@ -59,11 +65,13 @@ async def http_stream(
             try:
                 chunk = json.loads(line)
             except json.JSONDecodeError as exc:
-                raise RuntimeError(f"{provider} returned invalid streaming JSON: {line}") from exc
+                raise response_error(f"{provider} returned invalid streaming JSON", line, private=private) from (
+                    None if private else exc
+                )
             if not isinstance(chunk, dict):
-                raise RuntimeError(f"{provider} returned an invalid streaming payload: {chunk}")
+                raise response_error(f"{provider} returned an invalid streaming payload", chunk, private=private)
             if "error" in chunk:
-                raise RuntimeError(f"{provider} API returned an error during stream: {chunk['error']}")
+                raise response_error(f"{provider} API returned an error during stream", chunk["error"], private=private)
             yield chunk
             if chunk.get("done") is True:
                 return
@@ -72,8 +80,9 @@ async def http_stream(
         async with client.stream("POST", url, json=payload, headers=headers) as response:
             if not response.is_success:
                 await response.aread()
+                message = f"{provider} API streaming request failed with status {response.status_code}"
                 raise _HTTPResponseError(
-                    f"{provider} API streaming request failed with status {response.status_code}: {response.text}",
+                    message if private else f"{message}: {response.text}",
                     status_code=response.status_code,
                     body=response.text,
                 )

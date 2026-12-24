@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeVar, cast, overload
 
+from protolink.agents._roster import default_agent_session
 from protolink.client import AgentClient, RegistryClient
 from protolink.core.actions import RunAction
 from protolink.core.cancellation import CancellationToken, TaskCancellationRequest
@@ -24,6 +25,7 @@ from protolink.core.policy import ActionAuthorization, CapabilityPolicy
 from protolink.core.run_context import RunBudget, RunContext
 from protolink.core.workers import SyncExecution, sync_execution_scope
 from protolink.discovery.registry import Registry
+from protolink.llms._connection import connection_config
 from protolink.llms.base import LLM
 from protolink.llms.compaction import HistoryCompactionRequest, HistoryCompactionResult, HistoryCompactionStrategy
 from protolink.logging import get_agent_farewell, get_agent_greeting
@@ -764,6 +766,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             context: Explicit permissions, tracing and run controls. Copied before
                 use. An explicit session_id overrides its session; otherwise the
                 context session or legacy ``invocation_session_id`` is used.
+                Shared-memory swarms default to a fresh task session.
 
         Returns:
             Final part content, including ``ToolOutput`` for tool calls.
@@ -789,7 +792,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             session_id=session_id,
             budget=budget,
             context=context,
-            default_session_id="invocation_session_id",
+            default_session_id=default_agent_session(self),
         )
         request_item_ids = {item.id for item in [*task.messages, *task.artifacts]}
 
@@ -837,7 +840,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             session_id=session_id,
             budget=budget,
             context=context,
-            default_session_id="invocation_session_id" if isinstance(prompt, str) else None,
+            default_session_id=default_agent_session(self) if isinstance(prompt, str) else None,
         )
         return RunHandle.start(cast("Agent", self), task, store=store, redaction_policy=redaction_policy)
 
@@ -896,6 +899,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             session_id=session_id,
             budget=budget,
             context=context,
+            default_session_id=default_agent_session(self),
         )
 
     async def ask(
@@ -965,7 +969,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             session_id=session_id,
             budget=budget,
             context=context,
-            default_session_id="ask_session_id",
+            default_session_id=default_agent_session(self, "ask_session_id"),
         )
         request_item_ids = {item.id for item in [*task.messages, *task.artifacts]}
         result_task = await self.run_task(task)
@@ -1713,7 +1717,9 @@ class AgentConfigurationMixin(_AgentMixinBase):
 
             llm = create_llm(llm)
         # Update LLM capability in card (handles both object and dict formats)
-        has_llm = bool(llm and llm.validate_connection())
+        # A lazy identity may require private request context. Startup cannot
+        # probe that model on behalf of a future caller.
+        has_llm = bool(llm and (getattr(llm, "_defer_validation", False) or llm.validate_connection()))
         self._llm = llm
         if hasattr(self.card.capabilities, "has_llm"):
             self.card.capabilities.has_llm = has_llm
@@ -2153,7 +2159,9 @@ class AgentSerializationMixin(_AgentMixinBase):
         data["card"]["capabilities"]["supports_inference"] = self._inference_support_override
         if self.subagents:
             data["subagents"] = [{"name": name, "reconnect_required": True} for name in self.subagents]
-        if self.subagents or self.subagent_limits.background:
+        # A swarm distinguishes explicit root limits from ordinary Agent defaults,
+        # even when this Agent has no private children at serialization time.
+        if self._explicit_subagent_limits:
             data["subagent_limits"] = asdict(self.subagent_limits)
         if self.durability is not None:
             if isinstance(self.durability, SQLiteDurableStore):
@@ -2207,6 +2215,7 @@ class AgentSerializationMixin(_AgentMixinBase):
             base_url = getattr(configured_llm, "base_url", None)
             if base_url:
                 llm_config["base_url"] = base_url
+            llm_config.update(connection_config(configured_llm))
             if configured_llm.tool_calling is not None:
                 llm_config["tool_calling"] = configured_llm.tool_calling
             llm_config["max_tool_corrections"] = configured_llm.max_tool_corrections
@@ -2360,12 +2369,14 @@ class AgentSerializationMixin(_AgentMixinBase):
         if data.get("llm_factory") and llm_factory is None and overrides.get("llm") is None:
             raise ValueError("Reconnect model factories with from_dict(..., llm_factory=...)")
         llm = overrides.get("llm")
-        if llm is None:
+        if llm is None and llm_factory is None:
             llm_config = data.get("llm")
             if llm_config:
                 from protolink.llms import create_llm
 
                 provider = llm_config.get("provider")
+                if "auth" in llm_config:
+                    raise ValueError("Reconnect authenticated models with from_dict(..., llm=...) or llm_factory=...")
                 if provider == "router":
                     raise ValueError("Reconnect routing models and selector with from_dict(..., llm=RoutedLLM(...))")
                 l_kwargs = {

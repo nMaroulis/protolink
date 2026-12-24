@@ -131,12 +131,14 @@ class MockLLM(LLM):
     def call(self, history: ConversationHistory) -> str:
         # Extract the last user message
         last_user_msg = ""
-        for m in reversed(history.messages):
+        messages = history.messages
+        for m in reversed(messages):
             if m.get("role") == "user":
                 last_user_msg = str(m.get("content", ""))
                 break
 
-        system_prompt = self.system_prompt or ""
+        # A shared agent can see different delegation catalogs in concurrent runs.
+        system_prompt = next((m["content"] for m in messages if m["role"] == "system"), self.system_prompt or "")
 
         # Determine the response source
         response_val = None

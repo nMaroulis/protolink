@@ -49,6 +49,15 @@ def require_openai():
     return openai, ChatCompletion, ChatCompletionChunk
 
 
+def require_grok():
+    """Lazy import for the Grok HTTP client."""
+    try:
+        import httpx2
+    except ImportError as exc:
+        raise ImportError("Grok requires httpx2. Install it with: uv add 'protolink[grok]'") from exc
+    return httpx2
+
+
 def require_llama_cpp():
     """Lazy import for LLaMA.cpp."""
     try:

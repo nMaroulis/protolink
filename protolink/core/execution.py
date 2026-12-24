@@ -18,6 +18,7 @@ from protolink.core.cancellation import CancellationToken
 from protolink.core.events import EventSink, RunEvent
 from protolink.core.policy import ActionAuthorization, ActionPolicyError
 from protolink.core.run_context import RunContext
+from protolink.core.swarm_budget import current_swarm_budget
 from protolink.core.task import Task
 from protolink.core.tool_errors import ToolCorrectionLimitError, ToolRejectedError
 from protolink.utils.serialization import Serializer
@@ -36,8 +37,8 @@ def current_workflow_budget() -> BudgetEnforcer | None:
 
 
 @contextmanager
-def shared_budget_scope(budget: BudgetEnforcer) -> Generator[None, None, None]:
-    """Bind root accounting for supervised local children."""
+def shared_budget_scope(budget: BudgetEnforcer | None) -> Generator[None, None, None]:
+    """Bind accounting for local children or detach it at a transport boundary."""
     token = _workflow_budget.set(budget)
     try:
         yield
@@ -200,12 +201,17 @@ class ToolExecution:
 
     @property
     def remaining_seconds(self) -> float | None:
-        """Remaining native runtime budget, or ``None`` for an unlimited run."""
+        """Time left under both the run and aggregate limits, or None when unlimited."""
+        aggregate = current_swarm_budget()
+        remaining = None
+        if aggregate is not None and aggregate.budget.max_runtime_seconds is not None:
+            remaining = max(0.0, aggregate.budget.max_runtime_seconds - aggregate.usage.runtime_seconds)
         limit = self.budget.budget.max_runtime_seconds
         if limit is None:
-            return None
+            return remaining
         usage = self.budget.evaluate().usage
-        return max(0.0, limit - (usage.runtime_seconds if usage else 0.0))
+        local = max(0.0, limit - (usage.runtime_seconds if usage else 0.0))
+        return min(local, remaining) if remaining is not None else local
 
     async def emit(self, event_type: str, **payload: Any) -> RunEvent:
         """Emit output or resource evidence correlated with this action."""

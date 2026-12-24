@@ -152,6 +152,42 @@ See the [application runtime guide](docs/content/application-runtime.md) and the
 [FastAPI example](examples/application_runtime.py) with two specialists, a coordinator,
 streaming, cancellation and persistent sessions.
 
+## Build an agent swarm
+
+Give each member a name and a role. The first member handles the request and can
+consult the others through ProtoLink's existing `agent_call` action. Local agents
+need no registry, server or ports.
+
+```python
+from protolink import Swarm
+
+team = Swarm(
+    {
+        "editor": "Ask the reviewer to check the draft, then write the final version.",
+        "reviewer": "Flag ambiguous dates and missing details.",
+    },
+    llm="ollama:qwen3:4b",
+)
+print(team.sync.invoke("Edit this notice for customers. We reopen next Friday."))
+```
+
+This uses `protolink[ollama]` and a running Ollama server with the named model.
+For a complete offline run, try [`python examples/swarm.py`](examples/swarm.py).
+It follows a customer request through two agents to a warehouse tool and uses
+the actual stock count in the answer.
+
+Pass your own `Agent` objects to choose each model, tool set and policy. Add
+`routes=` to restrict who can consult whom, use `broadcast()` for independent
+answers, or bring in [named registry peers](examples/swarm_registry.py).
+Add `strategy="cooperative"` to share findings and revisit a question when a
+specialist publishes new evidence. Choose `SwarmBudget` to cap usage across
+branches. The [investigation example](examples/swarm_investigation.py)
+checks a spike in lost renewals against billing, activity and support records.
+The [invoice example](examples/swarm_invoices.py) uses a shared task board
+to route mismatches for human review. Both run offline with synthetic data.
+See the [swarm guide](docs/content/swarm.md) for all five strategies,
+versioned memory, task distribution, budgets and streaming.
+
 ## Your first agent mesh
 
 Two agents, one registry: discover a teammate and call its tools over HTTP. Install `uv add "protolink[http]"` and reuse `add` from above:
@@ -291,6 +327,30 @@ print(answer.text, answer.citations)
 the answer together with normalized hits and citations. Existing Chroma,
 Pinecone, Qdrant or custom search systems can be attached without moving
 their data. See [Retrieval-Augmented Generation](https://nmaroulis.github.io/protolink/docs/rag/).
+
+## Model authentication
+
+Keep the usual provider environment variables or pass a reusable identity to
+a model. For Microsoft Foundry, install `protolink[azure]`, set
+`AZURE_OPENAI_BASE_URL` to the resource's `/openai/v1/` endpoint and supply
+the deployment name.
+
+```python
+import os
+
+from protolink import Agent, Auth
+from protolink.llms import OpenAILLM
+
+with Auth.azure() as auth:
+    llm = OpenAILLM(model="support", base_url=os.environ["AZURE_OPENAI_BASE_URL"], auth=auth)
+    agent = Agent(name="support", llm=llm)
+    print(agent.sync.invoke("Draft a delivery update."))
+```
+
+The same `auth=` argument works with `create_llm()`. The
+[authentication guide](https://nmaroulis.github.io/protolink/docs/llm-auth/)
+covers rotating API keys, OAuth gateways, AWS Bedrock and Google Cloud.
+Try `python examples/llm_auth_gateway.py` offline with the base package.
 
 ## LLM-agnostic, with a strong local focus
 
@@ -520,6 +580,10 @@ ProtoLink provides optional capabilities for coordinating work, managing context
 These runnable examples show how the components fit together, from local tools to complete multi-agent applications. Use them as starting points for your own models, integrations and workflows.
 
 - [Progressive control, from simple calls to bounded workflows](examples/progressive_control.py)
+- [Local agent swarm with two levels of delegation](examples/swarm.py)
+- [Cooperative churn investigation with verification](examples/swarm_investigation.py)
+- [Invoice matching with a shared task board](examples/swarm_invoices.py)
+- [Agent swarm with a registry worker](examples/swarm_registry.py)
 - [Paired AI courtroom advocacy benchmark](examples/ai_courtroom_benchmark/)
 - [Built-in multi-engine web search](https://github.com/nMaroulis/protolink/blob/main/examples/builtin_web_search.py)
 - [Provider-free runtime mesh](https://github.com/nMaroulis/protolink/blob/main/examples/provider_free_mesh.py)

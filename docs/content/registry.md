@@ -16,6 +16,10 @@ That separation keeps agent-to-agent communication explicit. Agents still call e
 
 Use a registry when agents should discover each other dynamically instead of hard-coding every peer URL.
 
+To make selected registry workers available to a local team, see
+[Connect registry peers](swarm.md#connect-registry-peers). The swarm looks up
+the allowed names and delegates through each caller's own transport.
+
 ## Quick Start
 
 ```python

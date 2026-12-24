@@ -39,6 +39,7 @@ HttpMethod: TypeAlias = Literal["GET", "POST", "DELETE", "PUT", "PATCH"]
 
 LLMProvider: TypeAlias = Literal[
     "anthropic",
+    "bedrock",
     "deepseek",
     "gemini",
     "grok",
@@ -50,6 +51,7 @@ LLMProvider: TypeAlias = Literal[
     "ollama",
     "openai",
     "openai-compatible",
+    "router",  # RoutedLLM identifies itself this way but requires explicit models.
     "vllm",
 ]
 

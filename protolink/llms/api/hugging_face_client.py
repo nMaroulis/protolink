@@ -5,10 +5,10 @@ from collections.abc import AsyncIterator
 from typing import Any, ClassVar
 
 from protolink.llms._deps import require_hugging_face
-from protolink.llms._streaming import threaded_stream
 from protolink.llms.api.base import APILLM
 from protolink.llms.base import ToolCallingMode
 from protolink.llms.history import ConversationHistory
+from protolink.security import Auth
 from protolink.types import LLMProvider
 from protolink.utils.logging import get_logger
 
@@ -31,12 +31,14 @@ class HuggingFaceLLM(APILLM):
         self,
         *,
         api_key: str | None = None,
+        auth: Auth | None = None,
         model: str | None = None,
         model_params: dict[str, Any] | None = None,
         tool_calling: ToolCallingMode | None = None,
     ) -> None:
         """Create the adapter with an optional runtime tool-calling policy.
 
+        Pass ``auth=`` instead of ``api_key=`` to resolve credentials lazily per request.
         ``tool_calling`` accepts ``auto``, ``native`` or ``json``. Omit it
         to preserve the adapter default; the option is never forwarded as
         a provider generation setting. See ``LLM.resolve_tool_calling``.
@@ -47,6 +49,10 @@ class HuggingFaceLLM(APILLM):
 
         # Initialize HuggingFace InferenceClient
         hf_inference_client = require_hugging_face()
+        self._bind_auth(self.provider, auth, None, api_key=api_key)
+        if auth is not None:
+            self._client_factory = lambda token: hf_inference_client(token=token)
+            return
         token = api_key or os.getenv("HF_API_TOKEN")
 
         if not token:
@@ -63,15 +69,22 @@ class HuggingFaceLLM(APILLM):
     # LLM calling
     # ----------------------------------------------------------------------
 
+    def _check_endpoint(self) -> None:
+        super()._check_endpoint()
+        if self.auth is not None and "://" in self.model:
+            raise ValueError("Authenticated Hugging Face models require a model ID")
+
     def call(self, history: ConversationHistory) -> str:
         messages = [{"role": msg["role"], "content": msg["content"]} for msg in history.messages]
 
         try:
             logger.info(f"Calling HuggingFace API with model: {self.model}")
-            response = self._client.chat_completion(
-                messages,
-                model=self.model,
-                temperature=self._model_params.get("temperature", 1.0),
+            response = self._sdk_call(
+                lambda client: client.chat_completion(
+                    messages,
+                    model=self.model,
+                    temperature=self._model_params.get("temperature", 1.0),
+                )
             )
             logger.info(f"Response type: {type(response)}")
 
@@ -108,8 +121,8 @@ class HuggingFaceLLM(APILLM):
 
         try:
             logger.info(f"Calling HuggingFace streaming API with model: {self.model}")
-            async with threaded_stream(
-                lambda: self._client.chat_completion(
+            async with self._sdk_stream(
+                lambda client: client.chat_completion(
                     messages,
                     model=self.model,
                     stream=True,
@@ -151,7 +164,7 @@ class HuggingFaceLLM(APILLM):
     def validate_connection(self) -> bool:
         try:
             # Try a simple API call to validate connection
-            self._client.text_generation("test", model=self.model, max_new_tokens=1)
+            self._sdk_call(lambda client: client.text_generation("test", model=self.model, max_new_tokens=1))
             return True
         except Exception as e:
             logger.warning(f"HuggingFace connection validation failed for model {self.model}: {e}")

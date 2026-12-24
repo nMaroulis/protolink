@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "protolink"
-version = "0.8.4"
+version = "0.8.5"
 description = "A lightweight Python runtime for local and distributed agent meshes."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -51,6 +51,11 @@ anthropic = ["anthropic>=0.109.2"]
 gemini = ["google-genai>=1.60.0"]
 huggingface = ["huggingface-hub>=1.3.3"]
 deepseek = ["openai>=2.43.0"]
+azure = ["protolink[openai]", "azure-identity>=1.19.0"]
+bedrock = ["boto3>=1.35.0"]
+aws = ["protolink[bedrock]"]
+google = ["protolink[gemini]", "google-auth[requests]>=2.35.0"]
+oauth = ["httpx2>=2.5.0"]
 grok = ["httpx2>=2.5.0"]
 ollama = ["httpx2>=2.5.0"]
 openai-compatible = ["httpx2>=2.5.0"]
@@ -63,6 +68,7 @@ llama-cpp-local = ["llama-cpp-python>=0.3.30"]
 llms = [
     "protolink[openai,anthropic,gemini,huggingface,deepseek,grok,ollama]",
     "protolink[openai-compatible,lmstudio,vllm,llama-cpp-server,llama-cpp-local]",
+    "protolink[azure,aws,google,oauth]",
 ]
 
 mcp = [
@@ -109,8 +115,8 @@ test = [
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=5.0.0",
     "pytest-mock>=3.14.1",
-    "ruff==0.17.0",
-    "ty==0.0.87",
+    "ruff==0.17.8",
+    "ty==1.5.0",
     "pre-commit>=4.4.0",
     "protolink[grpc]", # For testing gRPC transport
     "protolink[http]", # For testing HTTP transport
@@ -150,10 +156,10 @@ test = [
 ]
 sdk-test = [
     {include-group = "test"},
-    "protolink[openai,anthropic,gemini,huggingface,metrics]",
+    "protolink[openai,anthropic,gemini,huggingface,metrics,azure,aws,google,oauth]",
 ]
-lint = ["ruff==0.17.0"]
-typing = ["ty==0.0.87", "protolink[grpc,http,documents,mcp,yaml,telemetry]"]
+lint = ["ruff==0.17.8"]
+typing = ["ty==1.5.0", "protolink[grpc,http,documents,mcp,yaml,telemetry]"]
 build = ["protolink[build]"]
 dev = [
     {include-group = "test"},
@@ -176,7 +182,7 @@ exclude = ["build", "tests"]
 [tool.ty.rules]
 unresolved-reference = "error"
 invalid-assignment = "error"
-invalid-return-type = "error"
+invalid-explicit-return = "error"
 missing-argument = "error"
 possibly-unresolved-reference = "warn"
 
@@ -184,6 +190,10 @@ possibly-unresolved-reference = "warn"
 # These imports are behind optional extras. Keep core type checks independent of
 # heavyweight provider SDKs while still using their types when locally installed.
 allowed-unresolved-imports = [
+    "azure.**",
+    "boto3.**",
+    "botocore.**",
+    "google.auth.**",
     "anthropic.**",
     "google.genai.**",
     "grpc_health.**",
@@ -211,6 +221,7 @@ pythonpath = ["."]
 python_files = "test_*.py"
 addopts = "-v"
 asyncio_default_test_loop_scope = "module"
+asyncio_default_fixture_loop_scope = "function"
 filterwarnings = [
     "ignore::DeprecationWarning:websockets.legacy.*:",
     "ignore::DeprecationWarning:uvicorn.protocols.websockets.websockets_impl.*:",

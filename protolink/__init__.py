@@ -77,6 +77,9 @@ from protolink.core.handoff import RunHandoff
 from protolink.core.hooks import AgentHooks, FinalResponse, ModelRequest, ToolObservation
 from protolink.core.presentation import PresentationEvent, collect_presentation_events
 from protolink.core.resources import ResourceConflictError, ResourceRevision, StorageCheckpointStore
+from protolink.core.shared_memory import MemoryConflict, MemoryEntry, SharedMemory
+from protolink.core.swarm_budget import SwarmBudget, SwarmBudgetTracker, SwarmUsage, current_swarm_budget
+from protolink.core.task_board import BoardTask, BoardTaskStatus, TaskBoard
 from protolink.core.usage import RunUsage
 from protolink.core.validation import (
     CompletionCheck,
@@ -141,7 +144,7 @@ from protolink.runtime import (
     RunResult,
     StreamGapError,
 )
-from protolink.security import TLSConfig
+from protolink.security import Auth, AuthenticationError, AuthStatus, TLSConfig
 from protolink.state import StateOperationRequest, StateOperationResult, StateStoreReport
 from protolink.storage import RunReportRecord, RunStore, SQLiteRunStore, TaskRecord
 from protolink.storage.durable import (
@@ -153,6 +156,8 @@ from protolink.storage.durable import (
     SQLiteDurableStore,
     UncertainExecutionError,
 )
+from protolink.strategies import Competitive, Cooperative, Hierarchical, ParallelStrategy, Reviewer, VerificationError
+from protolink.swarm import Swarm
 from protolink.telemetry import LocalTraceRecorder, LocalTraceTelemetry
 from protolink.tools import BaseTool, Tool, ToolCorrectionLimitError, ToolRejectedError
 from protolink.transport import (
@@ -191,7 +196,12 @@ __all__ = [
     "ApprovalScope",
     "Artifact",
     "Assistant",
+    "Auth",
+    "AuthStatus",
+    "AuthenticationError",
     "BaseTool",
+    "BoardTask",
+    "BoardTaskStatus",
     "BudgetDecision",
     "BudgetDecisionEffect",
     "BudgetEnforcer",
@@ -203,6 +213,7 @@ __all__ = [
     "CheckpointMismatchError",
     "Citation",
     "CodeAssistant",
+    "Competitive",
     "CompletionCheck",
     "CompletionEvidence",
     "CompletionValidator",
@@ -210,6 +221,7 @@ __all__ = [
     "ContextLimitError",
     "ContextManifest",
     "ContextPolicy",
+    "Cooperative",
     "DatabaseAgent",
     "Document",
     "DurableExecutionError",
@@ -226,6 +238,7 @@ __all__ = [
     "Graph",
     "GroupLimits",
     "GroupSnapshot",
+    "Hierarchical",
     "HistoryCompactionRequest",
     "HistoryCompactionResult",
     "HistoryCompactionStrategy",
@@ -237,9 +250,12 @@ __all__ = [
     "LLMModelProfile",
     "LocalTraceRecorder",
     "LocalTraceTelemetry",
+    "MemoryConflict",
+    "MemoryEntry",
     "Message",
     "ModelRequest",
     "Parallel",
+    "ParallelStrategy",
     "Part",
     "Pipeline",
     "Policy",
@@ -253,6 +269,7 @@ __all__ = [
     "ResourceConflictError",
     "ResourceRevision",
     "RetryPolicy",
+    "Reviewer",
     "RoutedLLM",
     "Router",
     "RunAction",
@@ -284,6 +301,7 @@ __all__ = [
     "SQLiteDurableStore",
     "SQLiteRunStore",
     "SearchHit",
+    "SharedMemory",
     "StateOperationRequest",
     "StateOperationResult",
     "StateStoreReport",
@@ -294,9 +312,14 @@ __all__ = [
     "SubagentHandle",
     "SubagentLimitError",
     "SubagentLimits",
+    "Swarm",
+    "SwarmBudget",
+    "SwarmBudgetTracker",
+    "SwarmUsage",
     "TLSConfig",
     "Task",
     "TaskAlreadyRunningError",
+    "TaskBoard",
     "TaskCancellationError",
     "TaskCancellationRequest",
     "TaskExecutionError",
@@ -322,6 +345,7 @@ __all__ = [
     "TransportTimeoutError",
     "UncertainExecutionError",
     "ValidationResult",
+    "VerificationError",
     "WorkflowLimitError",
     "__version__",
     "assert_budget_under",
@@ -335,6 +359,7 @@ __all__ = [
     "create_knowledge",
     "create_llm",
     "current_request_context",
+    "current_swarm_budget",
     "diff_run_reports",
     "evaluate",
     "exact_match",

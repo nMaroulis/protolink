@@ -694,11 +694,31 @@ return `found=False`; stored JSON null returns `found=True, value=None`. Results
 `list_keys` sorts keys, filters by literal prefix and returns `next_offset`; offsets can shift during
 mutation. `limit` is 1–1,000. Deleting an absent key is a no-op.
 
-The tools reuse the synchronous `Storage` contract. Their namespace contains one JSON object, with
-every update loading and saving that map. Give the bundle exclusive ownership of a dedicated namespace
-and reuse its tools to share their lock. Keep Agent state and checkpoints in separate namespaces.
-`Storage` has no cross-process transaction or compare-and-swap contract. Adapters should be fast because
-operations run without an asyncio suspension; data limits do not bound backend I/O time.
+The tools use one JSON object per namespace. Each mutation loads and saves the whole map.
+Keep agent state and checkpoints in separate namespaces. Both `InMemoryStorage` and
+`SQLiteStorage` implement `AtomicStorage`, so a single set or delete preserves concurrent
+writes to other keys. With a custom adapter that implements only `Storage`, give one
+bundle exclusive ownership of the namespace and reuse its tools to share their lock.
+These operations are synchronous. Use fast adapters and keep the map small.
+
+### Atomic updates in application code
+
+Use `scope()` for independent child namespaces and `atomic_update()` when an update
+depends on the previous value. Separate calls to get and set can race.
+
+```python
+from protolink.storage import SQLiteStorage
+
+counters = SQLiteStorage("application.db", namespace="operations").scope("invoice-matching")
+processed = counters.atomic_update(lambda count: (count or 0) + 1)
+```
+
+The callback receives a detached snapshot or `None` if the namespace is empty.
+Returning a value replaces the namespace and returns the committed value to the caller.
+Raising an exception leaves the value unchanged. Keep callbacks short and synchronous.
+In-memory updates hold a process-local lock. SQLite reserves the writer before reading,
+including across processes using the same database. Each operation covers one namespace.
+For findings with authors, history and version checks, use [shared memory](swarm.md).
 
 ## HTTP APIs
 

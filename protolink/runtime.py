@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from protolink.agents import Agent
+from protolink.agents._roster import current_roster
 from protolink.agents.subagents import SubagentHandle
 from protolink.client import AgentClient
 from protolink.core.admission import GroupLimits, _Admission, _Ticket
@@ -138,6 +139,7 @@ class RunHandle:
         ):
             raise ValueError("event_buffer_size must be a positive integer or None")
         self.target = target
+        self._roster = current_roster(target)
         self.task = task
         self.client = client
         self.store = store if store is not None else (target.run_store if isinstance(target, Agent) else None)
@@ -382,19 +384,18 @@ class RunHandle:
         """
         if not isinstance(self.target, Agent):
             raise RuntimeError("Local child supervision requires a local Agent")
-        if not self.target.subagents:
+        if not (self._roster.local if self._roster is not None else self.target.subagents):
             raise RuntimeError("Parent requires a local subagent roster")
         if self.target.durability is not None:
             raise RuntimeError("Durable runs use blocking agent_call delegation")
-        while self.task.id not in self.target._subagent_runs and not self._worker.done():
+        # A queued or completed run can share a caller-supplied task ID with
+        # another submission. Only the exact live task owns the supervisor.
+        while not self._worker.done() and not self._canceled.is_set():
+            supervisor = self.target._subagent_runs.get(self.task.id)
+            if self._submitted and supervisor is not None and supervisor.task is self.task:
+                return await supervisor.spawn_from_handle(agent, prompt)
             await asyncio.sleep(0)
-        supervisor = self.target._subagent_runs.get(self.task.id)
-        if supervisor is None:
-            raise RuntimeError("Parent is not running with a local subagent roster")
-        from protolink.core.execution import execution_scope
-
-        with execution_scope(self.task):
-            return await supervisor.spawn(agent, prompt)
+        raise RuntimeError("Parent is not running with a local subagent roster")
 
     async def chunks(self) -> AsyncIterator[str]:
         """Yield raw model text fragments from this run's recorded/live events.
@@ -539,7 +540,7 @@ class AgentGroup:
             fingerprint = _submission_fingerprint(target, task)
             existing = self._requests.get(request_id)
             if existing is not None:
-                if existing[0] != fingerprint:
+                if existing[0] != fingerprint or existing[1]._roster is not current_roster(target):
                     raise ValueError("request_id was already used with different input")
                 return existing[1]
         if context.run_id in self._runs:

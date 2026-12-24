@@ -142,16 +142,25 @@ async def test_ollama_native_call_action_stream_is_explicit_opt_in(monkeypatch):
     assert result.metadata["streaming"] is True
 
 
-def test_ollama_unavailable_default_json_falls_back_without_changing_actions(monkeypatch):
+@pytest.mark.parametrize("authenticated", [True, False])
+def test_ollama_unavailable_default_json_falls_back_without_changing_actions(monkeypatch, authenticated):
+    from protolink import Auth
+
     monkeypatch.setattr(OllamaLLM, "validate_connection", lambda self: True)
-    llm = OllamaLLM(base_url="http://localhost:11434", model="gemma4:12b-mlx")
+    llm = OllamaLLM(
+        base_url="http://localhost:11434", model="gemma4:12b-mlx", auth=Auth.bearer("demo") if authenticated else None
+    )
     result_body = {
         "message": {"content": '{"type":"tool_call","tool":"lookup","args":{"key":"alpha"}}'},
         "prompt_eval_count": 20,
         "eval_count": 15,
     }
     connection = _ScriptedOllamaConnection(
-        [(501, {"error": "structured output is unavailable"}), (200, result_body), (200, result_body)]
+        [
+            (501, {"error": "structured output is unavailable", "trace": "private"}),
+            (200, result_body),
+            (200, result_body),
+        ]
     )
     monkeypatch.setattr(llm, "_new_connection", lambda: connection)
     history = ConversationHistory()
@@ -249,9 +258,17 @@ def test_ollama_format_fallback_is_bounded_and_scoped_to_model(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ollama_streaming_json_fallback_preserves_typed_actions_and_closes_requests(monkeypatch):
+@pytest.mark.parametrize("authenticated", [True, False])
+async def test_ollama_streaming_json_fallback_preserves_typed_actions_and_closes_requests(monkeypatch, authenticated):
+    from protolink import Auth
+
     monkeypatch.setattr(OllamaLLM, "validate_connection", lambda self: True)
-    llm = OllamaLLM(base_url="http://localhost:11434", model="gemma4:12b-mlx", model_params={"think": False})
+    llm = OllamaLLM(
+        base_url="http://localhost:11434",
+        model="gemma4:12b-mlx",
+        model_params={"think": False},
+        auth=Auth.bearer("demo") if authenticated else None,
+    )
     requests, clients = [], []
     content = '{"type":"tool_call","tool":"lookup","args":{"key":"alpha"}}'
 

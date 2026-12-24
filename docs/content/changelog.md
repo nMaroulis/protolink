@@ -34,9 +34,86 @@ uv add --upgrade protolink
 
 # Release Notes
 
-## [0.8.4] - 2026-11-07
+## [0.8.5] - 2026-12-24 🎄
 
 :::note Latest Release
+
+ProtoLink 0.8.5 introduces [agent swarms](swarm.md). Start with a few named roles and
+one model, then give individual agents their own tools, models and policies as needed.
+Agents can share findings, divide work and check each other's results within a team
+budget. Local swarms run with the base package and need no server.
+
+[Model authentication](llm-auth.md) lets each agent use its own cloud identity
+or a shared service credential. Connect to Microsoft Foundry, AWS Bedrock,
+Google Cloud or a private OAuth gateway through the usual LLM constructors.
+
+:::
+
+### Added
+
+- Pass `auth=` to a compatible LLM constructor or `create_llm()`. Choose an API key,
+  a token callback, HTTP Basic, private headers or OAuth client credentials.
+  Existing `api_key=` and environment configuration continue to work.
+- Use `Auth.azure()` with the Azure OpenAI v1 endpoint, `Auth.google()` with
+  Gemini on Vertex AI or `Auth.aws()` with [BedrockLLM](llm.md#bedrockllm).
+  Bedrock supports Converse, streaming, usage reporting and JSON actions.
+- Explicit model credentials resolve lazily. Shared service identities coordinate
+  renewal. Reconnect authenticated models when loading saved agents.
+  Try the [gateway and cloud examples](examples.md#model-authentication).
+- `Swarm` accepts role descriptions, existing `Agent` objects or a mix of both.
+  Ask the leader for one answer with `invoke()` or `invoke_typed()`, or compare
+  individual results in selection order with `broadcast()`.
+- Five [coordination strategies](swarm.md#choose-how-the-team-works).
+  Choose `hierarchical` for model-directed delegation, `parallel` for a combined
+  answer, `cooperative` for follow-ups on new findings, `competitive` for ranked
+  proposals or `reviewer` for bounded draft and revision cycles.
+- [Discovery and routing](swarm.md#choose-who-can-talk-to-whom) by name, skill and
+  tag. Restrict who can consult whom and which registry peers are available.
+  ProtoLink checks registry names again before dispatch and rejects ambiguous matches.
+- [SharedMemory](swarm.md#share-findings) records findings, authors, evidence and
+  version history by session. [TaskBoard](swarm.md#distribute-work) lets workers
+  claim assignments atomically and rejects stale results after reassignment.
+  Both work independently of `Swarm` and support SQLite persistence.
+- [SwarmBudget](swarm.md#set-a-budget-for-the-whole-team) limits total tokens,
+  model cost, elapsed time and concurrency across local calls and broadcast
+  workers. Per-run limits still apply. Remote services enforce their own budgets.
+- `run_task()` and `start_run()` preserve supervised delegation, inherited policies,
+  live events and cancellation. Use `swarm.bind()` with an existing `AgentGroup`
+  or to resume a durable run with its original routes.
+- Scoped [atomic storage updates](storage.md#atomic-updates) for in-memory and SQLite adapters. Built-in
+  storage tools now preserve concurrent writes to different keys.
+- Offline examples for [cooperative investigation](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_investigation.py),
+  [invoice matching](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_invoices.py),
+  [local collaboration](https://github.com/nMaroulis/protolink/blob/main/examples/swarm.py)
+  and [registry delegation](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_registry.py).
+
+### Fixed
+
+- Bedrock rejects truncated and filtered responses before tool dispatch,
+  even when the partial text forms a valid JSON action.
+- Authenticated gateway errors omit private response details from run reports.
+  Explicit model credentials reject conflicting SDK headers and Gemini endpoint
+  overrides before token lookup.
+- Ollama and llama.cpp server calls and health checks preserve the gateway
+  path prefix used for streaming.
+- In-memory expiry cleanup respects each namespace's lifetime. Refreshing
+  shared findings invalidates earlier expiry markers.
+- Concurrent calls sharing a `MockLLM` now see only the agents advertised in
+  their own request's system message.
+- `RunHandle.spawn()` checks permissions in the parent request and rejects
+  late approvals after the parent ends, even if a new run reuses its task ID.
+- In-process peer calls keep the receiving agent's tools and accounting separate
+  from the caller's swarm, including during streaming.
+- Malformed model responses containing text like `500` go through normal
+  correction and usage accounting without triggering a transport retry.
+
+### Changed
+
+- Updated the development tools to ty 1.5.0 and Ruff 0.17.8.
+
+## [0.8.4] - 2026-11-07
+
+:::note Release Summary
 
 This release reduces application streaming and run-management plumbing. ProtoLink owns execution,
 protocol interpretation and correlated activity; applications own domain tools, authorization and rendering.

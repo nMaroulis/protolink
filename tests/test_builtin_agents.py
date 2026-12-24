@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -191,7 +192,7 @@ async def test_knowledge_citations_empty_evidence_and_custom_retrieval():
 @pytest.mark.asyncio
 async def test_database_binds_values_bounds_rows_and_rejects_writes(tmp_path):
     path = tmp_path / "data.db"
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("CREATE TABLE sales(region TEXT, total INTEGER)")
         connection.executemany("INSERT INTO sales VALUES (?, ?)", [("EU", 4), ("EU", 8), ("US", 12)])
     agent = DatabaseAgent(database=SQLiteDatabase(path), verbosity=0)

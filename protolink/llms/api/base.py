@@ -1,10 +1,11 @@
 from typing import Any, ClassVar
 
+from protolink.llms._connection import SDKConnection
 from protolink.llms.base import LLM, ToolCallingMode
 from protolink.types import LLMType
 
 
-class APILLM(LLM):
+class APILLM(SDKConnection, LLM):
     """Base class for API-based LLM implementations."""
 
     model_type: ClassVar[LLMType] = "api"
