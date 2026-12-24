@@ -12,7 +12,7 @@ from typing import Any, Literal, TypeVar, cast
 
 from protolink.agents import Agent
 from protolink.agents._collaboration import Collaboration
-from protolink.agents._roster import Roster, bind_rosters
+from protolink.agents._roster import Roster, bind_rosters, default_agent_session
 from protolink.agents.subagents import SubagentLimits
 from protolink.agents.sync import _run_sync_for
 from protolink.client import RegistryClient
@@ -102,7 +102,7 @@ class Swarm:
         remote: Iterable[str] = (),
         strategy: StrategyName | Strategy = "hierarchical",
         memory: Literal["shared"] | SharedMemory | None = None,
-        tasks: bool = False,
+        tasks: bool | None = None,
         budget: SwarmBudget | None = None,
     ) -> None:
         """Define a local mesh with optional named registry destinations.
@@ -131,7 +131,8 @@ class Swarm:
             memory: Enable session-scoped findings with "shared" or supply
                 SharedMemory for custom storage. Cooperative enables it by default.
             tasks: Expose a shared task board with claim and dispatch tools.
-                Enables memory. Cooperative includes the board automatically.
+                Enables memory. Defaults to true for cooperative teams only.
+                Pass False to share findings without exposing board tools.
             budget: Local aggregate usage limits, shared across every branch
                 in a submission. Per-call RunBudget controls still apply.
         """
@@ -155,18 +156,19 @@ class Swarm:
             for sender in _names(routes, "sender"):
                 self._member(sender)
 
-        self.strategy = resolve_strategy(strategy)
-        if not isinstance(tasks, bool):
-            raise TypeError("tasks must be a bool")
+        self._strategy = resolve_strategy(strategy)
+        if tasks is not None and not isinstance(tasks, bool):
+            raise TypeError("tasks must be a bool or None")
         if budget is not None and not isinstance(budget, SwarmBudget):
             raise TypeError("budget must be a SwarmBudget instance")
         self.budget = budget
-        self._tasks = tasks or isinstance(self.strategy, Cooperative)
-        if memory == "shared" or (self._tasks and memory is None):
+        cooperative = isinstance(self.strategy, Cooperative)
+        self._tasks = cooperative if tasks is None else tasks
+        if memory == "shared" or (memory is None and (cooperative or self._tasks)):
             memory = SharedMemory()
         if memory is not None and not isinstance(memory, SharedMemory):
             raise TypeError("memory must be 'shared' or a SharedMemory instance")
-        self.memory = memory
+        self._memory = memory
         self._directory = Roster(self._agents, remote_names, client, limits or _DEFAULT_LIMITS)
         reserved = {name.casefold() for name in all_names}
         self._rosters = {id(member): self._roster_for(member, routes, limits, reserved) for member in members}
@@ -193,10 +195,20 @@ class Swarm:
             if name in self.agents and peer.card.capabilities.supports_inference is not False
         )
 
+    @property
+    def memory(self) -> SharedMemory | None:
+        """The configured memory store, partitioned by session. None disables sharing."""
+        return self._memory
+
+    @property
+    def strategy(self) -> Strategy:
+        """The resolved strategy used by this team's leader."""
+        return self._strategy
+
     def board(self, session_id: str) -> TaskBoard:
         """Access the same session's task board from trusted application code."""
         if self.memory is None or not self._tasks:
-            raise ValueError("Enable tasks=True or use a cooperative strategy")
+            raise ValueError("Enable tasks=True to use the task board")
         return TaskBoard(self.memory.scope(session_id))
 
     def _roster_for(
@@ -350,6 +362,7 @@ class Swarm:
                 submit,
                 prompt,
                 response_model,
+                default_session_id=default_agent_session(member),
                 max_attempts=max_attempts,
                 session_id=session_id,
                 budget=budget,

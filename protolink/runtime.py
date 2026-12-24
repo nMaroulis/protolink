@@ -388,15 +388,14 @@ class RunHandle:
             raise RuntimeError("Parent requires a local subagent roster")
         if self.target.durability is not None:
             raise RuntimeError("Durable runs use blocking agent_call delegation")
-        while self.task.id not in self.target._subagent_runs and not self._worker.done():
+        # A queued or completed run can share a caller-supplied task ID with
+        # another submission. Only the exact live task owns the supervisor.
+        while not self._worker.done() and not self._canceled.is_set():
+            supervisor = self.target._subagent_runs.get(self.task.id)
+            if self._submitted and supervisor is not None and supervisor.task is self.task:
+                return await supervisor.spawn_from_handle(agent, prompt)
             await asyncio.sleep(0)
-        supervisor = self.target._subagent_runs.get(self.task.id)
-        if supervisor is None:
-            raise RuntimeError("Parent is not running with a local subagent roster")
-        from protolink.core.execution import execution_scope
-
-        with execution_scope(self.task):
-            return await supervisor.spawn(agent, prompt)
+        raise RuntimeError("Parent is not running with a local subagent roster")
 
     async def chunks(self) -> AsyncIterator[str]:
         """Yield raw model text fragments from this run's recorded/live events.

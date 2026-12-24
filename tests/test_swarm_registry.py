@@ -2,7 +2,17 @@
 
 import pytest
 
-from protolink import Agent, AgentGroup, RunBudget, Swarm, current_request_context, request_context
+from protolink import (
+    Agent,
+    AgentGroup,
+    RunBudget,
+    Swarm,
+    SwarmBudget,
+    Task,
+    current_request_context,
+    current_swarm_budget,
+    request_context,
+)
 from protolink.discovery import Registry
 from protolink.llms import MockLLM
 
@@ -184,3 +194,24 @@ async def test_dispatch_rechecks_membership_after_the_prompt_is_built(registry):
 def test_remote_members_are_names_not_direct_urls(registry):
     with pytest.raises(ValueError):
         Swarm([leader("hello")], registry=registry, remote=["runtime://rates"])
+
+
+@pytest.mark.asyncio
+async def test_direct_runtime_client_does_not_inherit_the_callers_swarm():
+    seen = []
+
+    def observe(request):
+        seen.append((current_swarm_budget(), "swarm_publish" in peer.llm.system_prompt))
+
+    peer = Agent(name="peer", llm="mock", transport="runtime", hooks=[observe], verbosity=0)
+    caller = leader("ready")
+    team = Swarm([caller, peer], memory="shared", budget=SwarmBudget())
+    async with AgentGroup([peer]):
+        with team.bind() as tracker:
+            await caller.peer(peer.card).invoke("direct")
+            async for _ in caller.client.send_task_streaming(peer.card.url, Task.create_infer("stream")):
+                assert current_swarm_budget() is tracker
+            assert seen == [(None, False), (None, False)]
+            assert tracker.usage.llm_calls == 0
+            assert await team.invoke("local") == "ready"
+            assert tracker.usage.llm_calls == 1

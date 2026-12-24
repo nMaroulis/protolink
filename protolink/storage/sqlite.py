@@ -79,13 +79,14 @@ class SQLiteStorage(AtomicStorage):
         """Reserve the writer before reading, rolling back if the update fails.
 
         The transaction covers other connections to this database, including
-        other processes. Keep the synchronous callback short.
+        other processes. Keep the synchronous callback short. The returned
+        snapshot reflects JSON coercions, just like a subsequent load.
         """
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             updated = transform(self._read(conn))
             self._write(conn, updated)
-            return updated
+            return self._read(conn)
 
     def update(self, data: Any) -> None:
         """Updates existing data in the storage.

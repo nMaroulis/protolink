@@ -80,11 +80,15 @@ def _inherited_request_context() -> Generator[None, None, None]:
 
 
 @contextmanager
-def _isolated_request_context() -> Generator[None, None, None]:
-    """Clear ambient application dependencies across a transport boundary."""
-    token = _active.set(_EMPTY)
+def _isolated_request_context(receiving: _RequestContext = _EMPTY) -> Generator[None, None, None]:
+    """Clear caller dependencies, delegation rights and accounting at the transport boundary."""
+    # Local import keeps the context primitives usable during Agent initialization.
+    from protolink.agents.subagents import remote_delegation_scope
+
+    token = _active.set(receiving)
     try:
-        yield
+        with remote_delegation_scope():
+            yield
     finally:
         _active.reset(token)
 
@@ -94,24 +98,18 @@ async def _isolated_request_stream(source: AsyncIterator[Any]) -> AsyncIterator[
     receiving_context = _EMPTY
     try:
         while True:
-            token = _active.set(receiving_context)
-            try:
+            with _isolated_request_context(receiving_context):
                 try:
                     event = await anext(source)
                 except StopAsyncIteration:
                     return
-            finally:
-                # Receiving middleware may resolve its own dependencies once
-                # around the entire generator. Keep that binding for its next
-                # advancement while restoring the caller before each yield.
-                receiving_context = _active.get()
-                _active.reset(token)
+                finally:
+                    # Middleware may bind its own dependencies for the whole
+                    # stream. Restore the caller before yielding each event.
+                    receiving_context = _active.get()
             yield event
     finally:
-        token = _active.set(receiving_context)
-        try:
+        with _isolated_request_context(receiving_context):
             close = getattr(source, "aclose", None)
             if close is not None:
                 await close()
-        finally:
-            _active.reset(token)

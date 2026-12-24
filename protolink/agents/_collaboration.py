@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Generator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -46,9 +46,10 @@ class Collaboration:
         delegate: Callable[[str, str], Awaitable[Any]],
     ) -> list[Tool]:
         root = supervisor.root.context if supervisor else context
-        # The legacy invocation session is shared by unrelated Agent.invoke
-        # calls. Only an explicit session should share findings across roots.
-        scope = self.session or (root.session_id if root.session_id != "invocation_session_id" else None) or root.run_id
+        scope = self.session or root.session_id or root.run_id
+        durable = current_durable_run()
+        if durable is not None:
+            scope = durable.root.data.get("swarm_session", scope)
         memory = self.memory.scope(scope)
         actor = self.member
 
@@ -139,8 +140,13 @@ class Collaboration:
                 return board.complete(task_id, worker, result, expected_version=claim.version).to_dict()
             except (Exception, asyncio.CancelledError) as error:
                 # A concurrent reassignment takes precedence over a delayed result.
-                with suppress(MemoryConflict):
+                try:
                     board.fail(task_id, worker, type(error).__name__, expected_version=claim.version)
+                except MemoryConflict:
+                    pass
+                except Exception as cleanup_error:
+                    # Preserve cancellation and the original denial or failure.
+                    error.add_note(f"Could not record task failure ({type(cleanup_error).__name__})")
                 if isinstance(error, ToolRejectedError):
                     # A claim was committed, so this is not a no-change rejection.
                     raise RuntimeError("Delegation rejected after claiming the task") from error
@@ -150,7 +156,7 @@ class Collaboration:
         tools.append(Tool.from_callable(swarm_create_task, capabilities=["swarm.tasks.write"]))
         for function in (swarm_assign_task, swarm_claim_task, swarm_finish_task):
             tools.append(Tool.from_callable(function, capabilities=["swarm.tasks.read", "swarm.tasks.write"]))
-        if self.destinations and supervisor is not None and current_durable_run() is None:
+        if self.destinations and supervisor is not None and durable is None:
             tools.append(
                 Tool.from_callable(
                     swarm_dispatch_task, capabilities=["swarm.tasks.read", "swarm.tasks.write", "agent.delegate"]

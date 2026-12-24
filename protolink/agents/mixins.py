@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeVar, cast, overload
 
+from protolink.agents._roster import default_agent_session
 from protolink.client import AgentClient, RegistryClient
 from protolink.core.actions import RunAction
 from protolink.core.cancellation import CancellationToken, TaskCancellationRequest
@@ -764,6 +765,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             context: Explicit permissions, tracing and run controls. Copied before
                 use. An explicit session_id overrides its session; otherwise the
                 context session or legacy ``invocation_session_id`` is used.
+                Shared-memory swarms default to a fresh task session.
 
         Returns:
             Final part content, including ``ToolOutput`` for tool calls.
@@ -789,7 +791,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             session_id=session_id,
             budget=budget,
             context=context,
-            default_session_id="invocation_session_id",
+            default_session_id=default_agent_session(self),
         )
         request_item_ids = {item.id for item in [*task.messages, *task.artifacts]}
 
@@ -837,7 +839,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             session_id=session_id,
             budget=budget,
             context=context,
-            default_session_id="invocation_session_id" if isinstance(prompt, str) else None,
+            default_session_id=default_agent_session(self) if isinstance(prompt, str) else None,
         )
         return RunHandle.start(cast("Agent", self), task, store=store, redaction_policy=redaction_policy)
 
@@ -896,6 +898,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             session_id=session_id,
             budget=budget,
             context=context,
+            default_session_id=default_agent_session(self),
         )
 
     async def ask(
@@ -965,7 +968,7 @@ class AgentCommunicationMixin(_AgentMixinBase):
             session_id=session_id,
             budget=budget,
             context=context,
-            default_session_id="ask_session_id",
+            default_session_id=default_agent_session(self, "ask_session_id"),
         )
         request_item_ids = {item.id for item in [*task.messages, *task.artifacts]}
         result_task = await self.run_task(task)

@@ -34,9 +34,9 @@ uv add --upgrade protolink
 
 # Release Notes
 
-## [0.8.5] - 2026-12-22
+## [0.8.5] - 2026-12-24 🎄
 
-:::note Release Summary
+:::note Latest Release
 
 ProtoLink 0.8.5 introduces [agent swarms](swarm.md). Start with a few named roles and
 one model, then give individual agents their own tools, models and policies as needed.
@@ -67,7 +67,7 @@ budget. Local swarms run with the base package and need no server.
 - `run_task()` and `start_run()` preserve supervised delegation, inherited policies,
   live events and cancellation. Use `swarm.bind()` with an existing `AgentGroup`
   or to resume a durable run with its original routes.
-- Scoped `AtomicStorage` updates for in-memory and SQLite adapters. Built-in
+- Scoped [atomic storage updates](storage.md#atomic-updates) for in-memory and SQLite adapters. Built-in
   storage tools now preserve concurrent writes to different keys.
 - Offline examples for [cooperative investigation](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_investigation.py),
   [invoice matching](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_invoices.py),
@@ -78,10 +78,16 @@ budget. Local swarms run with the base package and need no server.
 
 - Concurrent calls sharing a `MockLLM` now see only the agents advertised in
   their own request's system message.
+- `RunHandle.spawn()` checks permissions in the parent request and rejects
+  late approvals after the parent ends, even if a new run reuses its task ID.
+- In-process peer calls keep the receiving agent's tools and accounting separate
+  from the caller's swarm, including during streaming.
+- Malformed model responses containing text like `500` go through normal
+  correction and usage accounting without triggering a transport retry.
 
 ## [0.8.4] - 2026-11-07
 
-:::note Latest Release
+:::note Release Summary
 
 This release reduces application streaming and run-management plumbing. ProtoLink owns execution,
 protocol interpretation and correlated activity; applications own domain tools, authorization and rendering.

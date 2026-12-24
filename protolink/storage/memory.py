@@ -70,10 +70,22 @@ class InMemoryStorage(AtomicStorage):
         Time: O(log N) due to heap insertion for TTL tracking.
         """
         with self._lock:
-            now = time.time()
-            self._store[self.namespace] = (data, now)
-            if self.ttl is not None:
-                heapq.heappush(self._ttl_heap, (now + self.ttl, self.namespace))
+            self._store_value(data)
+
+    def _store_value(self, data: Any) -> None:
+        """Write or touch an entry under the caller's lock."""
+        now = time.time()
+        self._store[self.namespace] = (data, now)
+        if self.ttl is not None:
+            heapq.heappush(self._ttl_heap, (now + self.ttl, self.namespace))
+
+    def _peek(self) -> tuple[Any, float] | None:
+        """Read under the caller's lock without refreshing the idle timeout."""
+        entry = self._store.get(self.namespace)
+        if entry is not None and self.ttl is not None and time.time() - entry[1] > self.ttl:
+            del self._store[self.namespace]
+            return None
+        return entry
 
     def load(self) -> Any:
         """Load data from memory.
@@ -85,24 +97,11 @@ class InMemoryStorage(AtomicStorage):
               updates its expiration time in the heap.
         """
         with self._lock:
-            entry = self._store.get(self.namespace)
+            entry = self._peek()
             if entry is None:
                 return None
-
-            data, timestamp = entry
-
-            # Check TTL expiration (lazy)
-            if self.ttl is not None and (time.time() - timestamp) > self.ttl:
-                del self._store[self.namespace]
-                return None
-
-            # Touch: refresh timestamp on access and push new expiration to heap
-            now = time.time()
-            self._store[self.namespace] = (data, now)
-            if self.ttl is not None:
-                heapq.heappush(self._ttl_heap, (now + self.ttl, self.namespace))
-
-            return data
+            self._store_value(entry[0])
+            return entry[0]
 
     def update(self, data: Any) -> None:
         """Update existing data in memory.
@@ -117,10 +116,11 @@ class InMemoryStorage(AtomicStorage):
         self.save(data)
 
     def atomic_update(self, transform: Callable[[Any], Any]) -> Any:
-        """Update a copy under the shared lock and isolate it from later caller mutations."""
+        """Update a detached copy under the shared lock. Only a commit refreshes the TTL."""
         with self._lock:
-            updated = transform(deepcopy(self.load()))
-            self.save(deepcopy(updated))
+            entry = self._peek()
+            updated = transform(deepcopy(entry[0]) if entry is not None else None)
+            self._store_value(deepcopy(updated))
             return updated
 
     def delete(self) -> None:

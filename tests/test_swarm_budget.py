@@ -13,6 +13,7 @@ from protolink import (
     CheckpointMismatchError,
     RoutedLLM,
     RunBudget,
+    RunContext,
     RunInterrupted,
     Swarm,
     SwarmBudget,
@@ -311,3 +312,72 @@ async def test_durable_resume_preserves_limits_and_checkpointed_usage(tmp_path):
         with pytest.raises(BudgetExceededError, match="max_total_tokens"):
             await lead.resume_task(pause.value.run_id, request_id=pause.value.interruption.request_id, answer="yes")
         assert resumed.usage.total_tokens == 20_050
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_resuming_two_broadcast_members_counts_shared_usage_once(tmp_path, reverse):
+    question = {"type": "tool_call", "tool": "ask_user", "args": {"question": "ok?"}}
+    team = Swarm(
+        [
+            member(
+                name,
+                Reported(sequential_responses=[question, "done"]).configure_metrics(
+                    input_cost_per_million=2, output_cost_per_million=3
+                ),
+                tools=[ask_user_tool()],
+                durability=tmp_path / "runs.db",
+            )
+            for name in ("lead", "worker")
+        ],
+        budget=SwarmBudget(max_total_tokens=45_000, max_cost=0.1202),
+    )
+    results = await team.broadcast("ask", max_concurrency=1)
+    with team.bind() as tracker:
+        for name in sorted(results, reverse=reverse):
+            task = results[name].task
+            output = await team.agents[name].resume(
+                RunContext.from_task(task).run_id, request_id=task.metadata["interruption"]["request_id"], answer="yes"
+            )
+            assert output == "done"
+        assert tracker.usage.llm_calls == 4
+        assert tracker.usage.total_tokens == 40_100
+        assert tracker.usage.cost == pytest.approx(0.1202)
+
+
+@pytest.mark.asyncio
+async def test_deadline_covers_direct_inference_without_agent():
+    class Waiting(MockLLM):
+        async def call_action(self, history, **kwargs):
+            await asyncio.Event().wait()
+
+    async with asyncio.timeout(2):
+        with SwarmBudget(max_runtime_seconds=0.1).track():
+            with pytest.raises(BudgetExceededError, match="max_runtime_seconds"):
+                await Waiting().infer(query="wait", tools={})
+
+
+@pytest.mark.asyncio
+async def test_invalid_provider_total_cannot_erase_observed_usage():
+    class Inconsistent(Reported):
+        usage: ClassVar = {**Reported.usage, "total_tokens": 0}
+
+    with SwarmBudget(max_total_tokens=5_000).track() as tracker:
+        with pytest.raises(BudgetExceededError, match="max_total_tokens"):
+            await member("lead", Inconsistent()).invoke("test")
+        assert tracker.usage.total_tokens == 10_025
+
+
+@pytest.mark.asyncio
+async def test_malformed_action_with_transport_keywords_is_charged_before_correction():
+    class Malformed(Reported):
+        def call_action(self, *args, **kwargs):
+            error = ActionParseError("connection error", feedback="retry", raw_response="invalid")
+            error.metadata["usage"] = self.usage
+            raise error
+
+    with SwarmBudget(max_total_tokens=5_000).track() as tracker:
+        with pytest.raises(BudgetExceededError, match="max_total_tokens"):
+            await member("lead", Malformed()).invoke("test")
+        assert tracker.usage.llm_calls == 1
+        assert tracker.usage.output_tokens == 10_000

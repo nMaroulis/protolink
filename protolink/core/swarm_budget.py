@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from protolink.core.budget import BudgetDecision, BudgetEnforcer, BudgetExceededError, BudgetUsage
+from protolink.utils.id_generator import IDGenerator
 
 if TYPE_CHECKING:
     from protolink.llms.metrics import LLMModelProfile, LLMUsage
@@ -102,6 +103,22 @@ class SwarmUsage:
         """Return a detached, JSON-compatible snapshot."""
         return asdict(self)
 
+    @classmethod
+    def _combine(cls, currency: str, *items: SwarmUsage) -> SwarmUsage:
+        """Sum disjoint periods of work under the same budget."""
+        unpriced = sum(item.unpriced_calls for item in items)
+        return cls(
+            llm_calls=sum(item.llm_calls for item in items),
+            input_tokens=sum(item.input_tokens for item in items),
+            output_tokens=sum(item.output_tokens for item in items),
+            total_tokens=sum(item.total_tokens for item in items),
+            cost=None if unpriced else float(sum(Decimal(str(item.cost or 0)) for item in items)),
+            currency=currency,
+            estimated_calls=sum(item.estimated_calls for item in items),
+            unpriced_calls=unpriced,
+            runtime_seconds=sum(item.runtime_seconds for item in items),
+        )
+
 
 class SwarmBudgetTracker:
     """Live accounting for one local scope. Obtain it from ``SwarmBudget.track()``.
@@ -116,12 +133,18 @@ class SwarmBudgetTracker:
         self._calls = self._inputs = self._outputs = self._total = 0
         self._estimated = self._unpriced = 0
         self._cost = Decimal(0)
-        self._restored: set[str] = set()
+        self._scope_id = IDGenerator.generate_uuid()
+        self._history: dict[str, SwarmUsage] = {}
+        self._prior = SwarmUsage._combine(budget.currency)
         self._slots = asyncio.Semaphore(budget.max_concurrency) if budget.max_concurrency else None
 
     @property
     def usage(self) -> SwarmUsage:
         """Read a frozen snapshot without resetting counters or observing model text."""
+        live = self._live_usage()
+        return SwarmUsage._combine(self.budget.currency, self._prior, live) if self._history else live
+
+    def _live_usage(self) -> SwarmUsage:
         return SwarmUsage(
             self._calls,
             self._inputs,
@@ -134,21 +157,24 @@ class SwarmBudgetTracker:
             time.monotonic() - self._start,
         )
 
-    def _restore(self, run_id: str, data: dict[str, Any] | None) -> None:
-        """Restore a checkpointed root once, excluding time spent suspended."""
-        if run_id in self._restored:
+    def _checkpoint(self) -> dict[str, dict[str, Any]]:
+        """Store each shared tracking scope once, including work before earlier pauses."""
+        periods = self._history | {self._scope_id: self._live_usage()}
+        return {key: item.to_dict() for key, item in periods.items()}
+
+    def _restore(self, data: dict[str, dict[str, Any]] | None) -> None:
+        """Merge overlapping snapshots when several roots resume in the same scope."""
+        if not data:
             return
-        self._restored.add(run_id)
-        if data:
-            saved = SwarmUsage(**data)
-            self._calls += saved.llm_calls
-            self._inputs += saved.input_tokens
-            self._outputs += saved.output_tokens
-            self._total += saved.total_tokens
-            self._estimated += saved.estimated_calls
-            self._unpriced += saved.unpriced_calls
-            self._cost += Decimal(str(saved.cost or 0))
-            self._start -= saved.runtime_seconds
+        for key, record in data.items():
+            if key == self._scope_id:
+                continue
+            saved = SwarmUsage(**record)
+            # Elapsed time is monotonic within a scope. Token counts can
+            # decrease when a provider replaces an estimated reservation.
+            if key not in self._history or saved.runtime_seconds > self._history[key].runtime_seconds:
+                self._history[key] = saved
+        self._prior = SwarmUsage._combine(self.budget.currency, *self._history.values())
 
     def _deny(self, name: str, observed: int | float | None, reason: str | None = None) -> BudgetDecision:
         usage = self.usage
@@ -169,13 +195,16 @@ class SwarmBudgetTracker:
         )
 
     def _check(self, tokens: int = 0, cost: Decimal = Decimal(0)) -> BudgetDecision | None:
-        runtime = time.monotonic() - self._start
+        runtime = time.monotonic() - self._start + self._prior.runtime_seconds
         if self.budget.max_runtime_seconds is not None and runtime > self.budget.max_runtime_seconds:
             return self._deny("max_runtime_seconds", runtime)
-        if self.budget.max_total_tokens is not None and self._total + tokens > self.budget.max_total_tokens:
-            return self._deny("max_total_tokens", self._total + tokens)
-        if self.budget.max_cost is not None and self._cost + cost > Decimal(str(self.budget.max_cost)):
-            return self._deny("max_cost", float(self._cost + cost))
+        total = self._total + self._prior.total_tokens + tokens
+        if self.budget.max_total_tokens is not None and total > self.budget.max_total_tokens:
+            return self._deny("max_total_tokens", total)
+        if self.budget.max_cost is not None:
+            amount = self._cost + Decimal(str(self._prior.cost or 0)) + cost
+            if amount > Decimal(str(self.budget.max_cost)):
+                return self._deny("max_cost", float(amount))
         return None
 
     def _prices(self, profile: LLMModelProfile | None) -> tuple[Decimal, Decimal] | None:
@@ -218,10 +247,12 @@ class SwarmBudgetTracker:
         """Replace only the successful or malformed response's input reservation."""
         inputs = max(0, usage.input_tokens if usage.input_tokens is not None else tokens)
         outputs = max(0, usage.output_tokens or 0)
-        total = usage.total_tokens if usage.total_tokens is not None else inputs + outputs
+        # Some adapters report an empty total alongside real input and
+        # output counts. Never let it erase tokens already accounted for.
+        total = max(usage.total_tokens or 0, inputs + outputs)
         self._inputs += inputs - tokens
         self._outputs += outputs
-        self._total += max(0, total) - tokens
+        self._total += total - tokens
         self._estimated -= int(not usage.estimated)
         prices = self._prices(profile)
         if prices:
@@ -235,7 +266,7 @@ class SwarmBudgetTracker:
         if limit is None:
             yield
             return
-        elapsed = time.monotonic() - self._start
+        elapsed = time.monotonic() - self._start + self._prior.runtime_seconds
         if elapsed >= limit:
             raise BudgetExceededError(self._deny("max_runtime_seconds", elapsed))
         timeout = asyncio.timeout(limit - elapsed)

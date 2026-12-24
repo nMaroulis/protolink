@@ -167,3 +167,9 @@ def local_agents(agent: Any) -> Mapping[str, Agent]:
     """Keep normal Agent execution unchanged outside swarm calls."""
     roster = current_roster(agent)
     return roster.local if roster is not None else agent.subagents
+
+
+def default_agent_session(agent: Any, fallback: str = "invocation_session_id") -> str | None:
+    """A shared workspace requires a fresh task session unless the caller chose one."""
+    roster = current_roster(agent)
+    return None if roster is not None and roster.collaboration is not None else fallback

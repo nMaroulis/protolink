@@ -197,8 +197,9 @@ the same way with `swarm_tasks(task_id=..., after_version=...)`. Versions
 are local to each key or task. Identical recent calls within an inference
 are subject to [duplicate action detection](llm.md).
 
-Use an explicit `session_id` to share findings across submissions. With the
-default invocation session each root uses its own run ID. A broadcast
+With shared memory enabled, each new invocation gets a fresh session by
+default. Pass the same `session_id` to reuse findings across submissions and
+continue the conversation when the agent stores history. A broadcast
 shares one memory scope across its participants and keeps separate model
 histories. Pass `session_id=` to the broadcast to reuse its findings.
 Only declared local members get these tools. Routes restrict delegation,
@@ -232,7 +233,7 @@ Pass that `memory` to `Swarm(memory=memory, ...)` and select the same
 session to let agents see the import. The default `conflict_resolution="versioned"`
 retains history. `"overwrite"` retains only the latest entry while advancing
 its version. Omit `expected_version` to accept any previous version.
-Use `0` for creation only. Writes use [atomic storage](builtin-tools.md)
+Use `0` for creation only. Writes use [atomic storage](storage.md#atomic-updates)
 and update one scope as a unit. Keep values small and store references to
 large documents. Private in-memory data lives with the memory instance.
 Use a dedicated SQLite namespace for persistence and arrange retention for
@@ -240,7 +241,9 @@ sensitive data. Report redaction does not redact the memory store.
 
 ## Distribute work
 
-Set `tasks=True` for a shared board, or use the cooperative strategy.
+Set `tasks=True` to enable the board and shared memory together. Cooperative
+teams enable both by default. Pass `tasks=False` to keep shared findings
+and follow-up rounds without giving agents task management tools.
 An assignment records intent. Dispatch is a separate, explicit action.
 The [invoice example](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_invoices.py)
 imports a batch, reassigns blocked work, runs order comparisons and routes
@@ -434,9 +437,10 @@ with reviewers.bind() as tracker:
 - `max_concurrency` caps simultaneous local model attempts, broadcast
   workers and scheduled consultations. `SubagentLimits` separately bounds
   all live children, including children started by the model.
-- The runtime reserves estimated input before each attempt. It reconciles
-  using provider counts when available and estimates missing usage. Failed
-  attempts without a response retain the input reservation. Generated
+- The runtime reserves estimated input before each attempt. It uses provider
+  counts when available and estimates missing usage. The token total is at
+  least the sum of input and output tokens. Failed or canceled attempts
+  without a response retain the input reservation. Generated
   tokens and other in-flight requests can take total usage over the cap.
   A detected overrun blocks further actions. Set provider output limits too.
 - `max_cost` uses the prices from [model metrics](llm.md). Every selected
@@ -546,4 +550,10 @@ through the same swarm instance and member. Reusing an ID under another
 swarm raises `ValueError`. For a [durable run](execution-tools.md#durable-execution),
 rebuild the same swarm and call the owning root's `resume_task(...)` inside
 `with team.bind():` so checkpoint validation sees the same delegation
-configuration.
+configuration. Each paused broadcast member resumes separately. Its checkpoint
+keeps the original shared session ID. To preserve findings and assignments
+across a process restart, reopen the same persistent `SharedMemory` store.
+Resume related members inside one `team.bind()` block to continue sharing a
+budget. The tracker counts overlapping usage from their checkpoints once.
+Each checkpoint covers work observed up to the time it was saved. It cannot
+include later work by other members or enforce a limit across processes.

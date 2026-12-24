@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from protolink import ActionDeniedError, Agent, CapabilityPolicy, SharedMemory, Swarm
+from protolink import ActionDeniedError, Agent, CapabilityPolicy, SharedMemory, Swarm, TaskBoard
 from protolink.llms import MockLLM
 from protolink.storage import SQLiteStorage
 
@@ -79,6 +79,27 @@ async def test_claim_dispatch_authorization_and_native_evidence():
     assert board.get("delivery").result == "ship 7"
     assert [item["agent"] for item in run.task.metadata["subagent_runs"]] == ["worker"]
     assert [receipt.tool_name for receipt in run.tool_evidence] == ["swarm_dispatch_task"]
+
+
+@pytest.mark.asyncio
+async def test_dispatch_preserves_worker_failure_if_recording_it_fails(monkeypatch):
+    attempted = []
+
+    class Worker(Agent):
+        async def handle_task(self, task):
+            raise RuntimeError("worker failed")
+
+    def failed_write(*args, **kwargs):
+        attempted.append(True)
+        raise OSError("board unavailable")
+
+    lead = member("lead", tool("swarm_dispatch_task", task_id="review", expected_version=1))
+    team = Swarm([lead, Worker(name="worker", verbosity=0)], tasks=True)
+    team.board("case").create("Check stock", creator="lead", assignee="worker", task_id="review")
+    monkeypatch.setattr(TaskBoard, "fail", failed_write)
+    with pytest.raises(RuntimeError, match="worker failed"):
+        await team.invoke("dispatch", session_id="case")
+    assert attempted == [True]
 
 
 @pytest.mark.asyncio
@@ -175,3 +196,30 @@ def test_versioned_read_refreshes_after_a_write_within_one_inference():
     assert team.sync.invoke("Update", session_id="case") == "done"
     observations = [json.loads(m["content"]) for m in agent.llm.history.messages[1:] if m["role"] == "system"]
     assert [item["result"]["value"] for item in observations if item["tool"] == "swarm_read"] == [3, 5]
+
+
+@pytest.mark.asyncio
+async def test_explicit_session_named_like_the_legacy_default_is_shared_without_leaking_to_anonymous_runs():
+    session = "invocation_session_id"
+    reader = Agent(name="reader", llm=MockLLM(response_callback=read), verbosity=0)
+    team = Swarm([reader], memory="shared")
+    team.memory.scope(session).publish("marker", "private", author="import")
+    expected = team.memory.scope(session).read("marker").to_dict()
+    assert json.loads(await team.invoke("read", session_id=session))["findings"] == [expected]
+    assert (await team.invoke_typed("read", dict, session_id=session))["findings"] == [expected]
+    result = await team.start_run("read", session_id=session).result()
+    assert json.loads(result.output)["findings"] == [expected]
+    assert not json.loads(await team.invoke("read"))["findings"]
+    with team.bind():
+        assert not json.loads(await reader.invoke("read"))["findings"]
+
+
+def test_cooperation_can_use_memory_without_task_tools():
+    lead, worker = member("lead", "ok"), member("worker", "evidence")
+    team = Swarm([lead, worker], strategy="cooperative", tasks=False)
+    assert team.sync.invoke("Investigate") == "ok"
+    for agent in (lead, worker):
+        assert "swarm_publish" in agent.llm.system_prompt
+        assert "swarm_create_task" not in agent.llm.system_prompt
+    with pytest.raises(ValueError, match="tasks=True"):
+        team.board("case")

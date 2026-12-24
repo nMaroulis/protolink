@@ -164,7 +164,6 @@ def configuration_fingerprint(agent: Any) -> str:
             payload["swarm"]["collaboration"] = {
                 "tasks": roster.collaboration.tasks,
                 "memory": roster.collaboration.memory.conflict_resolution,
-                "session": roster.collaboration.session,
             }
     return hashlib.sha256(json.dumps(_json(payload), sort_keys=True).encode()).hexdigest()
 
@@ -191,6 +190,8 @@ class DurableRun:
     """One leased task checkpoint within a possibly nested local run tree."""
 
     def __init__(self, agent: Any, task: Task, store: DurableStore, budget: BudgetEnforcer) -> None:
+        from protolink.agents._roster import current_roster
+
         self.agent = agent
         self.task = task
         self.store = store
@@ -213,6 +214,12 @@ class DurableRun:
             "usage": budget.usage.to_dict(),
             "interruption": None,
         }
+        # A broadcast shares one workspace across independent conversations.
+        # Keep its identifier in the private checkpoint as run state.
+        roster = current_roster(agent)
+        if self.parent is None and roster is not None and roster.collaboration is not None:
+            if roster.collaboration.session is not None:
+                initial["swarm_session"] = roster.collaboration.session
         self.token, record = store.acquire(self.context.run_id, agent.card.name, _json(initial))
         self.data = record.data
         self.status = record.status
@@ -233,7 +240,7 @@ class DurableRun:
             if self.parent is None:
                 budget.restore_usage(BudgetUsage.from_dict(self.data.get("usage")))
                 if aggregate := current_swarm_budget():
-                    aggregate._restore(self.context.run_id, self.data.get("swarm_usage"))
+                    aggregate._restore(self.data.get("swarm_usage"))
             response = _response.get()
             if response is not None and response[0] == self.context.run_id:
                 self.respond(response[1])
@@ -253,7 +260,7 @@ class DurableRun:
         self.budget.evaluate()
         self.data["usage"] = self.budget.usage.to_dict()
         if self.parent is None and (aggregate := current_swarm_budget()):
-            self.data["swarm_usage"] = aggregate.usage.to_dict()
+            self.data["swarm_usage"] = aggregate._checkpoint()
         if status is not None:
             self.status = status
         # Commit shared counters before a child records a cursor that skips a

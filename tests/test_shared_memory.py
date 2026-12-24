@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from unittest.mock import Mock
 
 import pytest
 
@@ -34,6 +35,27 @@ def test_atomic_update_detaches_values_and_rolls_back_exceptions(stores):
     assert first.load() == {"count": [None, 1]}
     assert first.atomic_update(lambda existing: existing["count"][-1] + 1) == 2
     assert second.load() == 2
+
+
+def test_sqlite_atomic_update_returns_the_committed_json_snapshot(tmp_path):
+    storage = SQLiteStorage(str(tmp_path / "memory.db"))
+    committed = storage.atomic_update(lambda _: {1: ("orders", 3)})
+    assert committed == storage.load() == {"1": ["orders", 3]}
+
+
+def test_failed_conditional_publication_does_not_refresh_memory_ttl(monkeypatch):
+    clock = Mock()
+    monkeypatch.setattr("protolink.storage.memory.time", clock)
+    clock.time.return_value = 0
+    store = InMemoryStorage(ttl=10, store={}, ttl_heap=[])
+    memory = SharedMemory(store)
+    memory.publish("active", 1, author="lead")
+    clock.time.return_value = 9
+    with pytest.raises(MemoryConflict):
+        memory.publish("active", 2, author="other", expected_version=0)
+    clock.time.return_value = 11
+    assert store.cleanup_expired() == 1
+    assert memory.read("active") is None
 
 
 def test_scopes_isolate_nested_names_and_preserve_existing_storage(stores):

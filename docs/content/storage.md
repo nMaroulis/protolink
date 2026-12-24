@@ -58,6 +58,37 @@ application database. Implement `DurableStore` when your application supplies it
 execution checkpoint backend; its ownership and commit requirements are explained in
 [durable execution](execution-tools.md#storage-and-application-changes).
 
+## Atomic updates
+
+When several workers can write the same value, use `atomic_update()` to
+read and replace it in one operation. Both `InMemoryStorage` and
+`SQLiteStorage` implement `protolink.storage.AtomicStorage`.
+
+```python
+from protolink.storage import InMemoryStorage
+
+orders = InMemoryStorage(namespace="orders", store={})
+batch = orders.scope("2026/12")
+count = batch.atomic_update(lambda previous: (previous or 0) + 1)
+assert count == 1
+assert orders.load() is None
+```
+
+`scope(name)` returns a view on the same backend. It escapes the name as
+one path component, so `scope("2026/12")` and `scope("2026").scope("12")`
+address different values. Reserve the namespace and its descendants for
+your application. Deleting a parent leaves child scopes intact.
+
+The callback receives a detached snapshot or `None` for an empty namespace.
+It returns the replacement value. If it raises, the stored value stays
+unchanged. Keep the callback short and synchronous, and avoid calling the
+store from inside it. The method returns the committed value, including any
+JSON conversions made by SQLite.
+
+For versioned records, evidence and work assignments, use
+[SharedMemory](swarm.md#share-findings) and [TaskBoard](swarm.md#distribute-work)
+on top of either adapter. Both work independently of a swarm.
+
 ## Configuration
 
 Using storage with an agent is straightforward:
@@ -361,8 +392,9 @@ creates the table when it is missing.
 
 <ApiCallout label="Connection model">
   Construction and every CRUD call open a short-lived SQLite connection.
-  ProtoLink does not configure busy timeouts, WAL mode, migrations, encryption,
-  or cross-process coordination for this minimal adapter.
+  Use a database file so these connections share data. An atomic update uses
+  <code>BEGIN IMMEDIATE</code> to reserve the write before reading, including
+  across processes. Separate load and save calls remain separate transactions.
 </ApiCallout>
 
 </ApiReference>
@@ -559,9 +591,9 @@ pushes a new expiration marker when TTL is enabled.
 </ApiSection>
 
 <ApiCallout label="Shared objects and TTLs">
-  Values are stored and returned by reference, not copied. The default backing
-  dictionary and heap are shared across instances and are not synchronized for
-  concurrent threads. <code>cleanup_expired()</code> applies the calling
+  Ordinary saves and loads retain object references. A shared lock protects
+  individual operations on the dictionary and heap. Use <code>atomic_update()</code>
+  to change a value under that lock. <code>cleanup_expired()</code> applies the calling
   instance's TTL while inspecting the shared heap, so instances sharing a
   backing store should use one consistent TTL policy.
 </ApiCallout>

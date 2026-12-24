@@ -123,7 +123,7 @@ def main() -> None:
             Agent(name="verifier", llm=MockLLM(response_callback=verify), verbosity=0),
         ],
         strategy=Cooperative(max_rounds=2, require_verification=True, verifier="verifier"),
-        memory="shared",
+        tasks=False,  # Cooperative workers share findings. This investigation needs no task board.
         budget=SwarmBudget(max_total_tokens=100_000, max_concurrency=3),
     )
     session_id = "may-churn"

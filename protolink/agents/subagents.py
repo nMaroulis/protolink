@@ -103,6 +103,10 @@ class SubagentSupervisor:
             self.running = 0
             self.discoveries: dict[str, str] = {}
 
+    async def spawn_from_handle(self, name: str, prompt: str) -> SubagentHandle:
+        """Authorize and start a handle's child under the owning run's bindings."""
+        return await asyncio.create_task(self.spawn(name, prompt), context=self._execution_context.copy())
+
     async def spawn(
         self,
         name: str,
@@ -123,8 +127,6 @@ class SubagentSupervisor:
         limits = self.root.limits
         if self.depth + 1 > limits.max_depth:
             raise SubagentLimitError("Subagent nesting depth exceeded")
-        if self.depth and self.root.running >= limits.max_concurrency:
-            raise SubagentLimitError("Nested delegation has no free child slot; increase max_concurrency")
         durable = current_durable_run()
         if child.durability is not None and durable is None:
             raise DurableExecutionError("A durable local child requires a durable parent run")
@@ -147,6 +149,12 @@ class SubagentSupervisor:
                 self.context,
             )
             action_id = authorization.action.action_id
+        # Approval may have waited while the parent closed or another
+        # worker took the last slot. Reserve only after that final await.
+        if self.closed or self.root.closed:
+            raise RuntimeError("The parent run has ended")
+        if self.depth and self.root.running >= limits.max_concurrency:
+            raise SubagentLimitError("Nested delegation has no free child slot; increase max_concurrency")
         saved_child = durable.entry.get("child_task") if durable is not None and durable.entry is not None else None
         if saved_child is None and self.root.count >= limits.max_children:
             raise SubagentLimitError("Total subagent count exceeded")
@@ -256,7 +264,7 @@ async def subagent_scope(
     if current is None and not local_agents(agent):
         yield None
         return
-    if current is not None and current.task.id == task.id:
+    if current is not None and current.task is task:
         yield current
         return
     supervisor = SubagentSupervisor(agent, task, budget)

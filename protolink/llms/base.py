@@ -169,11 +169,14 @@ _R = TypeVar("_R")
 def _tool_calling_scope(
     method: Callable[Concatenate[LLM, _P], Awaitable[_R]],
 ) -> Callable[Concatenate[LLM, _P], Coroutine[Any, Any, _R]]:
-    """Keep prompt and adapter selection consistent throughout one inference."""
+    """Keep adapter selection and any shared deadline active for the whole inference."""
 
     @wraps(method)
     async def scoped(self: LLM, *args: _P.args, **kwargs: _P.kwargs) -> _R:
-        async with self._use_tool_calling():
+        # Direct LLM.infer calls can share a budget even without an Agent
+        # task to enforce the deadline during a provider wait or backoff.
+        tracker = current_swarm_budget()
+        async with tracker._deadline() if tracker is not None else nullcontext(), self._use_tool_calling():
             return await method(self, *args, **kwargs)
 
     return scoped
@@ -2376,8 +2379,9 @@ class LLM(ABC):
         Returns:
             True if the error is transient and the call should be retried.
         """
-        # A limit such as 500 tokens is not an HTTP error.
-        if isinstance(exc, BudgetExceededError):
+        # Neither a budget amount nor text from a malformed model response
+        # is a transport signal. Charge the response before any correction.
+        if isinstance(exc, BudgetExceededError | ActionParseError):
             return False
         # Check common direct and response-wrapped HTTP status fields used by
         # provider SDKs (OpenAI, Anthropic, httpx2, requests and compatibles).

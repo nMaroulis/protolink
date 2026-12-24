@@ -17,6 +17,7 @@ from protolink import (
     RunBudget,
     RunContext,
     RunInterrupted,
+    SharedMemory,
     SubagentLimits,
     Swarm,
     Task,
@@ -26,6 +27,7 @@ from protolink import (
     request_context,
 )
 from protolink.llms import MockLLM
+from protolink.storage import SQLiteStorage
 from protolink.tools import ask_user_tool
 
 pytestmark = pytest.mark.asyncio
@@ -217,3 +219,103 @@ async def test_checkpoint_resume_requires_matching_routes_and_reuses_the_origina
     assert task.state is TaskState.COMPLETED
     assert task.get_output() == "approved"
     assert [run["run_id"] for run in task.metadata["subagent_runs"]] == [pause.interruption.run_id]
+
+
+async def test_durable_broadcast_restores_workspace_across_restart(tmp_path):
+    def build(*responses):
+        lead = _agent("lead", *responses, durability=tmp_path / "runs.db", tools=[ask_user_tool()])
+        return lead, Swarm([lead], memory=SharedMemory(SQLiteStorage(str(tmp_path / "findings.db"))))
+
+    _, team = build({"type": "tool_call", "tool": "ask_user", "args": {"question": "Scope?"}})
+    paused = (await team.broadcast("review", session_id="batch"))["lead"].task
+    assert paused.state is TaskState.INPUT_REQUIRED
+    lead, resumed = build(
+        {"type": "tool_call", "tool": "swarm_publish", "args": {"key": "result", "value": 42}}, "complete"
+    )
+    with resumed.bind():
+        task = await lead.resume_task(
+            RunContext.from_task(paused).run_id, request_id=paused.metadata["interruption"]["request_id"], answer="ok"
+        )
+    assert task.get_output() == "complete"
+    assert resumed.memory.scope("batch").read("result").value == 42
+
+
+async def test_finished_handle_cannot_spawn_on_a_later_run_with_the_same_task_id():
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    class Lead(Agent):
+        async def handle_task(self, task):
+            if task.get_last_part_content()["prompt"] == "second":
+                started.set()
+                await finish.wait()
+            return task.complete("done")
+
+    lead = Lead(name="lead", verbosity=0)
+    first = Swarm([lead, _agent("first", "ok")]).start_run("first")
+    assert (await first.result()).status == "completed"
+    task = Task.create_infer("second")
+    task.id = first.task.id
+    second = Swarm([lead, _agent("second", "ok")]).start_run(task)
+    async with asyncio.timeout(3):
+        try:
+            await started.wait()
+            with pytest.raises(RuntimeError, match="not running"):
+                await first.spawn("second", "wrong owner")
+            assert not task.metadata.get("subagent_runs")
+            assert (await (await second.spawn("second", "right owner")).result()).get_output() == "ok"
+        finally:
+            finish.set()
+            await second.result()
+
+
+async def test_spawn_authorizes_under_the_owning_request():
+    observed, finish = [], asyncio.Event()
+
+    class Lead(Agent):
+        async def handle_task(self, task):
+            await finish.wait()
+            return task.complete("done")
+
+        async def authorize_action(self, action, context=None):
+            observed.append(current_request_context()["workspace"])
+            return await super().authorize_action(action, context)
+
+    team = Swarm([Lead(name="lead", verbosity=0), _agent("worker", "done")])
+    async with asyncio.timeout(3):
+        with request_context({"workspace": "owner"}):
+            handle = team.start_run("start")
+        try:
+            with request_context({"workspace": "caller"}):
+                child = await handle.spawn("worker", "review")
+                assert (await child.result()).get_output() == "done"
+                assert current_request_context()["workspace"] == "caller"
+            assert observed == ["owner"]
+        finally:
+            finish.set()
+            await handle.result()
+
+
+async def test_spawn_approval_cannot_outlive_parent():
+    approving, finish, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class Lead(Agent):
+        async def handle_task(self, task):
+            await finish.wait()
+            return task.complete("done")
+
+        async def authorize_action(self, action, context=None):
+            approving.set()
+            await release.wait()
+            return await super().authorize_action(action, context)
+
+    team = Swarm([Lead(name="lead", verbosity=0), _agent("worker", "unexpected")])
+    async with asyncio.timeout(3):
+        handle = team.start_run("start")
+        pending = asyncio.create_task(handle.spawn("worker", "late"))
+        await approving.wait()
+        finish.set()
+        assert (await handle.result()).status == "completed"
+        release.set()
+        with pytest.raises(RuntimeError, match="parent run has ended"):
+            await pending
+        assert not handle.task.metadata.get("subagent_runs")
