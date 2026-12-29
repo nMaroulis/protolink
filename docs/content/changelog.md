@@ -34,9 +34,9 @@ uv add --upgrade protolink
 
 # Release Notes
 
-## [0.8.6] - Unreleased
+## [0.8.6] - 2026-12-29
 
-:::note Release Summary
+:::note Latest Release
 
 ProtoLink 0.8.6 adds [agent simulation](testing.md) to the base package. Test how
 an agent responds when inventory runs out, a booking is rejected or a user declines
@@ -62,9 +62,19 @@ peer responses. Check the final answer alongside the actions the agent took.
   [appointment booking](https://github.com/nMaroulis/protolink/blob/main/examples/simulation_booking.py)
   and [email approvals](https://github.com/nMaroulis/protolink/blob/main/examples/builtin_assistants.py).
 
+### Fixed
+
+- [Evaluations](evaluation.md) now score completed tool receipts across delegations.
+  They count a failed tool that ran after the last model call and preserve the
+  original run error when a custom check also fails.
+- Simulations reject a worker alias if its original worker was removed or replaced.
+- Standalone and locally delegated [knowledge searches](rag.md) keep raw passages
+  out of tool receipts, parent inference reports, conversation history and telemetry.
+  An explicit search still returns the hits to its caller.
+
 ## [0.8.5] - 2026-12-24 🎄
 
-:::note Latest Release
+:::note Release Summary
 
 ProtoLink 0.8.5 introduces [agent swarms](swarm.md). Start with a few named roles and
 one model, then give individual agents their own tools, models and policies as needed.

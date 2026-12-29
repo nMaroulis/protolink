@@ -219,6 +219,43 @@ async def test_synthetic_and_configured_peers_and_worker_aliases_use_real_superv
 
 
 @pytest.mark.asyncio
+async def test_worker_alias_cannot_silently_follow_a_replacement():
+    worker = Agent(name="warehouse", tools=[stock])
+    source = scripted("done", subagents=[worker])
+    source.add_worker_tool("warehouse", name="check_stock", tool="stock")
+    sim = Simulation(source, script=[tool_call("check_stock", **lookup()["args"]), "done"])
+    sim.mock_tool("stock", agent="warehouse", returns=1)
+    source.subagents["warehouse"] = Agent(name="warehouse", tools=[stock])
+    with pytest.raises(ValueError, match="originally registered"):
+        await sim.run("check")
+
+
+@pytest.mark.asyncio
+async def test_evaluation_scores_actual_child_receipts_and_ignores_delegation_envelopes():
+    source = Agent(name="shop", subagents=[Agent(name="warehouse", tools=[stock])])
+    sim = Simulation(
+        source,
+        script=[agent_call("reviewer", "check"), agent_call("warehouse", tool_call("stock", **lookup()["args"])), "ok"],
+    )
+    sim.mock_agent("reviewer", returns="yes")
+    sim.mock_tool("stock", agent="warehouse", returns=1)
+    report = await evaluate(sim, [EvaluationCase("check", "check")], checks=[tool_used("stock"), tool_used("reviewer")])
+    assert report.samples[0].error is None
+    assert report.to_dict()["scores"] == {"execution_completed": 1, "tool_used:stock": 1, "tool_used:reviewer": 0}
+    assert report.to_dict()["total_usage"]["tool_calls"] == 1
+
+
+@pytest.mark.asyncio
+async def test_evaluation_preserves_unexpected_call_when_a_check_also_fails():
+    def broken_check(sample):
+        raise ValueError("no score")
+
+    report = await evaluate(Simulation(scripted(lookup())), [EvaluationCase("stock", "check")], checks=[broken_check])
+    assert "UnexpectedCallError" in report.samples[0].error
+    assert "no score" in report.samples[0].error
+
+
+@pytest.mark.asyncio
 async def test_record_real_tools_then_replay_exactly_including_repeated_calls_and_falsey_results():
     effects = []
 
@@ -301,6 +338,20 @@ async def test_knowledge_fixtures_keep_private_passages_out_of_reports_and_never
     forced = await sim.run(Task.create_infer("look it up", metadata={"retrieval": "always"}))
     assert forced.status == "failed"
     assert not queries
+
+
+@pytest.mark.asyncio
+async def test_delegated_knowledge_is_not_recordable_even_with_public_results():
+    child = Agent(name="library", knowledge=Knowledge(lambda query: [], name="manual"))
+    source = Agent(name="shop", subagents=[child], expose_tool_results=True)
+    sim = Simulation(source, script=[agent_call("library", tool_call("search_manual", query="help")), "ok"])
+    sim.mock_tool("search_manual", agent="library", returns={"hits": [{"text": "private passage"}]})
+    result = await sim.run("check")
+    result.assert_completed(output="ok")
+    result.assert_tool_outcomes("search_manual", "completed", agent="library")
+    assert "private passage" not in json.dumps(result.report.to_dict())
+    with pytest.raises(ValueError, match="visible"):
+        record_tools(result.report)
 
 
 @pytest.mark.asyncio

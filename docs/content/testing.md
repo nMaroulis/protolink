@@ -231,10 +231,12 @@ asyncio.run(main())
 ```
 
 The list contains only `agent`, `tool`, `args` and `result` for each call. Review these fields for private data
-before saving them as JSON. Load reviewed records with `json.loads()`. Results from inference are private by
-default. Set `expose_tool_results=True` on the recording agent only when it is appropriate to expose them in
-its events and reports. Recording rejects omitted results, incomplete arguments, unsuccessful calls and
-non-JSON values. It never consults private model history.
+before saving them as JSON. Load reviewed records with `json.loads()`. Model-selected tool results are private
+by default. Set `expose_tool_results=True` on the recording agent only when it is appropriate to expose them in
+its events and reports. Explicit tool tasks, including those sent to a child, usually include their results
+in receipts. Knowledge searches omit raw passages even when result sharing is enabled. Use `mock_tool()`
+with sample passages to test retrieval. Recording rejects omitted results, incomplete arguments, unsuccessful
+calls and non-JSON values. It never consults private model history.
 
 Each run starts at the first fixture. Tools must match agent, name, arguments and order. The order follows
 the terminal receipts in the report. Choose a sequential recording with stable inputs. If a custom action

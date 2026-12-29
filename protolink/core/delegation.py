@@ -50,7 +50,7 @@ class DelegationRecorder:
             await self.emit(RunEvent.from_dict(event))
         if self.parent is not None:
             known = {artifact.id for artifact in self.parent.artifacts}
-            for artifact in task.artifacts:
+            for artifact in task._without_ephemeral_results().artifacts:
                 if artifact.id not in known:
                     self.parent.add_artifact(deepcopy(artifact))
                     known.add(artifact.id)

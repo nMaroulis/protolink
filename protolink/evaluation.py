@@ -133,15 +133,8 @@ def tool_used(name: str) -> Callable[[EvaluationSample], EvaluationScore]:
     """Require a successful receipt for a named tool in the actual run report."""
 
     def check(sample: EvaluationSample) -> EvaluationScore:
-        events = sample.report.events if sample.report is not None else ()
-        found = any(
-            event.type == "action.completed"
-            and (
-                event.payload.get("action", {}).get("name") == name
-                or event.payload.get("metadata", {}).get("tool") == name
-            )
-            for event in events
-        )
+        receipts = sample.report.tool_evidence if sample.report is not None else ()
+        found = any(item.tool_name == name and item.outcome == "completed" for item in receipts)
         return EvaluationScore(f"tool_used:{name}", float(found))
 
     return check
@@ -218,6 +211,12 @@ async def evaluate(
                     for event in result.report.events:
                         if event.type == "llm.call.completed":
                             sample.usage.update(event.payload.get("metadata", event.payload).get("budget", {}))
+                    # A failed tool can end the run before the next model call
+                    # reports its budget. Validation rejections have no start.
+                    if result.status != "completed":
+                        started_tools = sum(item.started_at is not None for item in result.tool_evidence)
+                        if started_tools > sample.usage.get("tool_calls", 0):
+                            sample.usage["tool_calls"] = started_tools
                 sample.output = result.output
                 if result.status != "completed" and sample.error is None:
                     detail = (result.error or {}).get("message")
@@ -242,7 +241,8 @@ async def evaluate(
                         raise ValueError(f"Duplicate evaluation metric {score.name}")
                     sample.scores.append(score)
                 except Exception as exc:
-                    sample.error = f"Evaluator failed: {type(exc).__name__}: {exc}"[:2000]
+                    detail = f"Evaluator failed: {type(exc).__name__}: {exc}"
+                    sample.error = (f"{sample.error}\n{detail}" if sample.error else detail)[:2000]
             return sample
 
     tasks = [asyncio.create_task(run(case, repetition)) for case in values for repetition in range(repetitions)]

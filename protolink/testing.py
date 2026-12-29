@@ -488,6 +488,9 @@ class Simulation:
         agent.knowledge = {name: Knowledge(_no_retrieval, name=name) for name in source.knowledge}
         for tool in source.tools.values():
             if isinstance(tool, WorkerTool):
+                # Rebuilding an alias by name alone would silently redirect a
+                # stale binding to a replacement worker.
+                tool.require_parent(source)
                 agent.add_worker_tool(
                     tool.worker_name, name=tool.name, tool=tool.tool_name, description=tool.description
                 )
