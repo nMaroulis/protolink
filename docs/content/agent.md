@@ -523,6 +523,10 @@ Register the same function on another agent with `other_agent.add_tool(add)`. Fo
     examples: list[Any] | None = None,
     capabilities: list[str] | tuple[str, ...] | set[str] | None = None,
     action_builder: ActionBuilder | None = None,
+    sync_execution: Literal["inline", "thread"] | None = None,
+    *,
+    validate_output: bool = False,
+    repair_output: Callable[[Any], Any] | None = None,
 ) -> ToolCallableT | Callable[[ToolCallableT], ToolCallableT]`} source="https://github.com/nMaroulis/protolink/blob/main/protolink/agents/mixins.py">
 Wrap a Python callable as a ProtoLink <code>Tool</code>, register it immediately and preserve the original callable and its type signature. Use <code>@agent.tool</code> or <code>@agent.tool()</code> for inferred metadata; explicit keyword and positional forms remain supported. <code>ToolCallableT</code> represents the decorated callable's type.
 
@@ -535,6 +539,9 @@ Wrap a Python callable as a ProtoLink <code>Tool</code>, register it immediately
   <ApiField name="examples" type="list[Any] | None" defaultValue="None">Representative invocations copied to the generated Agent skill.</ApiField>
   <ApiField name="capabilities" type="list[str] | tuple[str, ...] | set[str] | None" defaultValue="None">Permission capabilities that policy must authorize immediately before execution.</ApiField>
   <ApiField name="action_builder" type="ActionBuilder | None" defaultValue="None">Hook that can enrich the concrete <code>RunAction</code> with preview artifacts or metadata before approval.</ApiField>
+  <ApiField name="sync_execution" type={'Literal["inline", "thread"] | None'} defaultValue="None">Override synchronous execution for this tool.</ApiField>
+  <ApiField name="validate_output" type="bool" defaultValue="False">Check the result against the declared or inferred output schema.</ApiField>
+  <ApiField name="repair_output" type="Callable[[Any], Any] | None" defaultValue="None">With validation enabled, transform an invalid result once before rechecking it.</ApiField>
 </ApiFields></ApiSection>
 
 <ApiSection title="Returns"><ApiFields ariaLabel="tool decorator return value"><ApiField name="function or decorator" type="ToolCallableT | Callable[[ToolCallableT], ToolCallableT]">Bare decoration returns the unchanged function; configured decoration returns a decorator that registers and returns it. Ordinary calls to that function bypass Agent validation and policy.</ApiField></ApiFields></ApiSection>

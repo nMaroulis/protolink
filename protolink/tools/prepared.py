@@ -28,6 +28,8 @@ class PreparedTool(Tool):
         execute: Callable[[ToolExecution], Awaitable[Any]],
         capabilities: tuple[str, ...],
         name: str | None = None,
+        validate_output: bool = False,
+        repair_output: Callable[[Any], Any] | None = None,
     ) -> None:
         """Infer schemas from ``signature`` and install preparation/execution hooks."""
         template = Tool.from_callable(signature, name=name, capabilities=capabilities, action_builder=prepare)
@@ -35,11 +37,13 @@ class PreparedTool(Tool):
             name=template.name,
             description=template.description,
             input_schema=template.input_schema,
-            output_schema=template.output_schema,
+            output_schema=None if validate_output else template.output_schema,
             tags=template.tags,
             func=signature,
             capabilities=capabilities,
             action_builder=prepare,
+            validate_output=validate_output,
+            repair_output=repair_output,
         )
         self._execute_prepared = execute
 
@@ -48,5 +52,5 @@ class PreparedTool(Tool):
         raise RuntimeError("Prepared tools must execute through an Agent with authorization")
 
     async def execute_authorized(self, execution: ToolExecution) -> Any:
-        """Execute one prepared operation using its live runtime context."""
+        """Return the prepared operation's value to the Agent dispatcher for validation."""
         return await self._execute_prepared(execution)

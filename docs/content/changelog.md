@@ -34,6 +34,55 @@ uv add --upgrade protolink
 
 # Release Notes
 
+## [0.8.7] - Unreleased
+
+:::note Release Summary
+
+Trace claims in a final answer back to the agents, tools and sources behind them.
+Opt individual tools into output checks so a bad response stops the run before
+another agent can rely on it. Both features work offline with the base package.
+
+:::
+
+### Added
+
+- [Cross-agent citations](citations.md) expose `evidence`, `citations` and
+  `unresolved_citations` on run results, saved reports and simulations. Link
+  a claim to a completed action, a result artifact, a ranked knowledge source
+  or a specific version of a shared swarm finding.
+- [Tool output validation](tool.md#validate-tool-outputs) checks a return annotation
+  or explicit schema with `validate_output=True`. An optional `repair_output`
+  callback can correct the data once. Invalid results produce a structured
+  `invalid_tool_output` failure without repeating the operation.
+- [`protolink doctor --tools`](cli.md#inspect-tool-contracts) checks descriptions,
+  annotations and schemas without running tool bodies. Try the offline
+  [examples](examples.md) for tool contracts and a cooperative churn investigation.
+
+### Fixed
+
+- Resolve citations only from final answer text. Ignore previews and diagnostics,
+  and leave ambiguous artifact IDs unlinked.
+- Preserve checked output contracts across agent reloads. Reconnect prepared
+  tools and custom executors explicitly so their signature functions cannot
+  run in place of the authorized operation.
+- Reject checked results when distinct Python keys would overwrite each other
+  in JSON.
+- Keep prepared tool results private in inference reports unless the agent
+  enables `expose_tool_results`. Each call emits one completion.
+- Check the actual return value of custom `Tool` executors before recording
+  a successful result or passing it to the model.
+- Let resumed runs cite a verified reconciliation while preserving the failed
+  event. Reconcile a delegated tool on its child run so the worker checks its
+  own contract. Leave citations unresolved when redaction merges action IDs.
+- Use the validated JSON for tool receipts, delegated results and saved reports.
+  Pydantic models retain their serialization aliases and excluded fields stay
+  out of persisted results.
+- Keep the registered tool identity when resuming a prepared action with a
+  different display name. Durable runs check the enforced output contract on
+  resume and validate externally verified results during reconciliation.
+- Preserve constraints alongside local schema references and required fields
+  in nested tool schemas. Recursive references now produce a registration error.
+
 ## [0.8.6] - 2026-12-29
 
 :::note Latest Release

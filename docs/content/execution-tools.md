@@ -201,7 +201,13 @@ answer = await agent.resume(run_id)
 
 `reconcile()` performs no external operation and invents no rollback. Its result becomes the receipt observed by the original loop. If an effect did not occur, your application may resolve the saved operation to an explicit no-effect result and begin separately authorized new work. External APIs with idempotency support can use `ToolExecution.authorization.action.action_id` in a prepared tool's execution hook.
 
-An uncertain child can be reconciled through the configured root agent using the **child run ID** and action ID. Then resume the **root run ID**. An interruption originating in a child exposes that child's ID in `RunInterruption.run_id`; `RunInterrupted.run_id` always identifies the parent invocation to resume.
+For an uncertain local child, call `reconcile()` on the configured root agent
+using the **child run ID** and **child action ID** from the failed tool receipt.
+Then resume the **root run ID**. ProtoLink rejects a replacement result for
+the parent delegation because the child owns the tool contract and its receipt.
+An interruption originating in a child exposes that child's ID in
+`RunInterruption.run_id`. `RunInterrupted.run_id` always identifies the parent
+invocation to resume.
 
 ### Storage and application changes
 

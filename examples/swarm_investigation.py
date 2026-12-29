@@ -4,6 +4,7 @@ Run ``python examples/swarm_investigation.py`` offline. MockLLM scripts the
 decisions. Tools analyze synthetic records joined by anonymous account ID.
 """
 
+import asyncio
 import json
 from typing import Any
 
@@ -105,14 +106,15 @@ def summarize(history: ConversationHistory, _system: str) -> str:
     april, may = report["losses"]
     count = len(report["accounts"])
     return (
-        f"We lost {may} subscriptions in May, up from {april} in April. "
-        f"Losses after payment retries ran out rose from {report['previous_failures']} to {count}. "
-        f"Of those {count} accounts, {len(active)} were recently active and {len(tickets)} reported payment failures. "
+        f"We lost {may} subscriptions in May, up from {april} in April [cite:billing.lost_renewals]. "
+        f"Losses after failed retries rose from {report['previous_failures']} to {count} [cite:memory:renewals@1]. "
+        f"Of those {count} accounts, {len(active)} were recently active [cite:product.active_accounts#2]. "
+        f"Another check found that {len(tickets)} reported payment failures [cite:support.payment_tickets#2]. "
         "Inspect the retry logs to find out why renewals failed."
     )
 
 
-def main() -> None:
+async def main() -> None:
     """Run a bounded investigation and inspect the source of the shared finding."""
     team = Swarm(
         [
@@ -127,14 +129,20 @@ def main() -> None:
         budget=SwarmBudget(max_total_tokens=100_000, max_concurrency=3),
     )
     session_id = "may-churn"
-    answer = team.sync.invoke("Why did we lose more subscriptions in May?", session_id=session_id)
+    result = await team.start_run("Why did we lose more subscriptions in May?", session_id=session_id).result()
+    answer = result.output
     assert team.memory is not None
     finding = team.memory.scope(session_id).read("renewals")
     assert finding is not None and finding.author == "billing"
     assert "3 were recently active" in answer and "2 reported payment failures" in answer
     print(f"{finding.author} published {finding.key} version {finding.version} using", finding.metadata["evidence"])
     print(answer)
+    assert not result.unresolved_citations
+    assert len(result.citations) == 4
+    for citation in result.citations:
+        assert citation.artifact_id
+        print(citation.claim, "→", citation.agent_name, citation.tool_name, citation.artifact_id)
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

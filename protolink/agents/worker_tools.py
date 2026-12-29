@@ -246,4 +246,4 @@ async def execute_worker_tool(parent, facade, arguments, *, task, context, budge
         action=operation.to_dict(),
         **({"result_omitted": True} if facade._protolink_ephemeral_result else {"result": result}),
     )
-    return worker_result(action, result)
+    return worker_result(action, result), operation.action_id

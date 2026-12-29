@@ -91,6 +91,7 @@ if TYPE_CHECKING:
 from protolink.core.actions import RunAction
 from protolink.core.budget import BudgetDecision, BudgetEnforcer, BudgetExceededError, BudgetPolicy
 from protolink.core.cancellation import CancellationToken
+from protolink.core.citations import _source_metadata
 from protolink.core.execution import closing_stream
 from protolink.core.hooks import AgentHooks, FinalResponse, ModelRequest, ToolObservation, apply_hooks
 from protolink.core.part import Part
@@ -102,7 +103,7 @@ from protolink.core.policy import (
 )
 from protolink.core.run_context import RunContext
 from protolink.core.swarm_budget import current_swarm_budget
-from protolink.core.tool_errors import ToolCorrectionLimitError, ToolRejectedError
+from protolink.core.tool_errors import ToolCorrectionLimitError, ToolOutputError, ToolRejectedError
 from protolink.llms.actions import (
     AgentCallAction,
     FinalAction,
@@ -153,6 +154,7 @@ from protolink.llms.prompts import (
 from protolink.llms.serialization import json_history_default
 from protolink.tools import BaseTool
 from protolink.tools.schema import validate_tool_args
+from protolink.tools.tool import _dispatch_tool
 from protolink.types import LLMProvider, LLMType, ReasoningLevel
 from protolink.utils.logging import get_logger
 
@@ -1277,12 +1279,14 @@ class LLM(ABC):
             result: Any,
             action_id: str | None,
             *,
+            source_metadata: dict[str, Any],
             observation_fallback: bool | None = None,
             observation_failed: bool = False,
         ) -> None:
             """Record execution success even if preparing model history fails."""
             event = {
                 "type": "tool_result",
+                **source_metadata,
                 "step": steps,
                 "tool": tool_name,
                 "args": tool_args,
@@ -1857,14 +1861,20 @@ class LLM(ABC):
                             tool_result = await execute_authorized_tool(
                                 tool,
                                 ToolExecution(
-                                    authorization, active_context, active_budget_enforcer, cancellation_token
+                                    authorization,
+                                    active_context,
+                                    active_budget_enforcer,
+                                    cancellation_token,
+                                    as_json=True,
                                 ),
-                                emit_events=callable(getattr(tool, "execute_authorized", None)),
+                                # Inference emits its own receipts with result visibility applied.
+                                # Prepared tools can still emit progress through execution.emit().
+                                emit_events=False,
                             )
                         else:
                             if cancellation_token is not None:
                                 cancellation_token.raise_if_cancelled()
-                            tool_result = await tool(**tool_args)
+                            tool_result = await _dispatch_tool(tool, tool_args)
                     except ToolRejectedError as error:
                         tool_rejection = error
                         tool_result = None
@@ -1906,11 +1916,15 @@ class LLM(ABC):
                             "tool": tool_name,
                             "args": tool_args,
                             "action_id": action_id,
-                            "error": {"code": type(e).__name__, "message": str(e)},
+                            "error": e.to_dict()
+                            if isinstance(e, ToolOutputError)
+                            else {"code": type(e).__name__, "message": str(e)},
                             "message": str(e),
                             "recoverable": False,
                         }
                     )
+                    if isinstance(e, ToolOutputError):
+                        raise
                     raise RuntimeError(f"Tool '{tool_name}' execution failed: {e}") from e
 
                 if tool_rejection is not None:
@@ -1923,6 +1937,9 @@ class LLM(ABC):
                     )
                     continue
 
+                source_metadata = _source_metadata(tool, tool_result)
+                if durable is not None and durable.reconciled:
+                    source_metadata["reconciled"] = True
                 history_tool_result = _history_safe_result(tool_result)
                 execution_tool_result = (
                     _history_safe_result(history_tool_result, snapshot=True) if expose_tool_results else None
@@ -1966,6 +1983,7 @@ class LLM(ABC):
                         tool_args,
                         execution_tool_result if expose_tool_results else history_tool_result,
                         action_id,
+                        source_metadata=source_metadata,
                         observation_failed=True,
                     )
                     raise
@@ -1974,6 +1992,7 @@ class LLM(ABC):
                     tool_args,
                     execution_tool_result if expose_tool_results else history_tool_result,
                     action_id,
+                    source_metadata=source_metadata,
                     observation_fallback=observation_fallback,
                 )
                 remember_action(action_signature)
@@ -2027,6 +2046,7 @@ class LLM(ABC):
                         continue
 
                 delegation_rejection: ToolRejectedError | None = None
+                action_id = None
                 try:
                     if cancellation_token is not None:
                         cancellation_token.raise_if_cancelled()
@@ -2037,6 +2057,7 @@ class LLM(ABC):
                         capabilities=frozenset({"agent.delegate"}),
                         description=f"Delegate {agent_action} action to agent '{agent_name}'",
                     )
+                    action_id = runtime_action.action_id
                     authorization = await authorize_action(runtime_action)
                     action_id = (
                         authorization.action.action_id if authorization is not None else runtime_action.action_id
@@ -2070,10 +2091,14 @@ class LLM(ABC):
                             "step": steps,
                             "agent": agent_name,
                             "action": agent_action,
+                            "action_id": action_id,
+                            **({"error": e.to_dict()} if isinstance(e, ToolOutputError) else {}),
                             "message": str(e),
                             "recoverable": False,
                         }
                     )
+                    if isinstance(e, ToolOutputError):
+                        raise
                     raise RuntimeError(f"Agent call to '{agent_name}' failed: {e}") from e
 
                 if delegation_rejection is not None:

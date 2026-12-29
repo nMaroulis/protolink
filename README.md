@@ -148,6 +148,7 @@ correctable preparation errors and live child activity.
 For application servers, use `Agent(sync_execution="thread")` for blocking typed tools,
 `llm_factory=` for request-local providers, and `request_context()` for private dependencies.
 `RunResult.tool_evidence` exposes correlated terminal tool observations over the existing events.
+When a final answer includes a marker such as `[cite:warehouse.stock]`, [`result.citations`](docs/content/citations.md) links the claim to the worker and completed action. Check `result.unresolved_citations` before displaying those links.
 See the [application runtime guide](docs/content/application-runtime.md) and the
 [FastAPI example](examples/application_runtime.py) with two specialists, a coordinator,
 streaming, cancellation and persistent sessions.
@@ -568,6 +569,7 @@ ProtoLink provides optional capabilities for coordinating work, managing context
 - **[Context management](docs/content/context-management.md) and [lifecycle hooks](docs/content/hooks.md)** — bounded prompts, large-result retrieval, history compaction and callbacks around model calls, observations and completion.
 - **[Model routing](docs/content/llm.md#model-routing-and-fallback)** — per-step model selection and bounded fallback within the same Agent loop.
 - **[Agent simulation](docs/content/testing.md)** — script model decisions, simulate tools, approvals and delegation, and check calls and outcomes against recorded or hand-written fixtures.
+- **[Tool contracts](docs/content/tool.md#validate-tool-outputs)** — opt into return-value checks with `@agent.tool(validate_output=True)` and inspect declarations with `protolink doctor --tools`.
 - **[Local evaluations](docs/content/evaluation.md)** — JSONL datasets, custom checks, repetitions and experiment comparisons.
 - **[Specialist agents](docs/content/builtin-agents.md)** — `ResearchAgent`, `KnowledgeAgent`, `DatabaseAgent` and `ExplorerAgent` for web research, RAG, read-only SQL and workspace exploration.
 - **[Execution tools](docs/content/builtin-tools.md#command-execution)** — host or Docker command execution, scoped files and recoverable edits.
@@ -582,7 +584,8 @@ These runnable examples show how the components fit together, from local tools t
 
 - [Progressive control, from simple calls to bounded workflows](examples/progressive_control.py)
 - [Local agent swarm with two levels of delegation](examples/swarm.py)
-- [Cooperative churn investigation with verification](examples/swarm_investigation.py)
+- [Trace claims across a cooperative churn investigation](examples/swarm_investigation.py)
+- [Check prices against a tool contract and cite a simulated result](examples/tool_contracts.py)
 - [Invoice matching with a shared task board](examples/swarm_invoices.py)
 - [Agent swarm with a registry worker](examples/swarm_registry.py)
 - [Paired AI courtroom advocacy benchmark](examples/ai_courtroom_benchmark/)

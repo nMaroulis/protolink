@@ -2032,6 +2032,12 @@ Dependency-free process-local event buffer for tests, local interfaces and recor
 
 `RunReport` is the durable app-facing summary built from normalized events. It collects context manifests, action records, approval checkpoints, artifacts, LLM metrics and the final serialized task when the final stream event includes it.
 
+Use `report.tool_evidence` to inspect terminal tool outcomes, including failures.
+For [cross-agent citations](citations.md), `report.evidence` lists the sources that
+completed successfully, `report.citations` links final claims to those sources and
+`report.unresolved_citations` lists markers that could not be matched. These views
+are also available on `RunResult`.
+
 ```python
 from protolink import (
     RedactionPolicy,

@@ -22,6 +22,7 @@ from protolink.models import Message, Part, Task, TaskState
 from protolink.rag import Knowledge
 from protolink.runtime import RunResult
 from protolink.tools import BaseTool
+from protolink.tools.schema import validate_tool_output
 
 __all__ = [
     "Simulation",
@@ -305,7 +306,11 @@ class _FixtureTool:
         return LLM._validate_tool_arguments(self._tool, arguments)
 
     async def __call__(self, **arguments: Any) -> Any:
-        return self._fixtures.dispatch(self._agent, self.name, arguments)
+        result = self._fixtures.dispatch(self._agent, self.name, arguments)
+        if getattr(self._tool, "validate_output", False):
+            assert isinstance(self.output_schema, dict)
+            return validate_tool_output(self.name, result, self.output_schema)
+        return result
 
 
 class _Peer(Agent):

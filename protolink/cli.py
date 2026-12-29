@@ -72,6 +72,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     doctor_parser = subparsers.add_parser("doctor", help="Check local Protolink readiness.")
+    doctor_parser.add_argument(
+        "--tools",
+        nargs="?",
+        const="builtins",
+        metavar="MODULE:AGENT",
+        help="Inspect built-in tool contracts or import a trusted module:agent or module:factory.",
+    )
     doctor_parser.add_argument("--agent-url", help="Optional HTTP agent URL to probe.")
     doctor_parser.add_argument("--registry-url", help="Optional HTTP registry URL to probe.")
     doctor_parser.add_argument("--store", help="Optional SQLite run-store path to inspect.")
@@ -227,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "doctor":
         report = build_doctor_report(
+            tools=args.tools,
             agent_url=args.agent_url,
             registry_url=args.registry_url,
             store_path=args.store,

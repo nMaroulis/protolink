@@ -1,6 +1,6 @@
 """Public tool contracts, schema helpers and opt-in built-in factories."""
 
-from protolink.core.tool_errors import ToolCorrectionLimitError, ToolRejectedError
+from protolink.core.tool_errors import ToolCorrectionLimitError, ToolOutputError, ToolRejectedError
 
 from .base import BaseTool
 from .builtins import (
@@ -65,6 +65,7 @@ __all__ = [
     "SQLiteDatabase",
     "Tool",
     "ToolCorrectionLimitError",
+    "ToolOutputError",
     "ToolRejectedError",
     "UserInputHandler",
     "UserInputRequest",

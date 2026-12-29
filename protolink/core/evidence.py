@@ -53,6 +53,7 @@ class ToolEvidence:
     duration_seconds: float | None
     result_omitted: bool = False
     error: dict[str, Any] | None = None
+    reconciled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Return a detached, JSON-compatible representation of this evidence."""
@@ -63,24 +64,34 @@ def collect_tool_evidence(events: Iterable[RunEvent | dict[str, Any]]) -> tuple[
     """Collect one terminal observation per tool action from existing events.
 
     The first terminal receipt wins, including when delegation forwards both a
-    live event and a final task snapshot. Agent-call envelopes are excluded;
-    actual child tool actions remain included with their correlation IDs.
+    live event and a final task snapshot. A verified reconciliation supersedes
+    the failed receipt while retaining the original failure in the events.
+    Agent-call envelopes are excluded. Actual child tool actions remain
+    included with their correlation IDs.
     """
     collector = _ToolEvidenceCollector()
-    results = []
+    results: dict[tuple[str | None, str], ToolEvidence] = {}
     for event in events:
-        evidence = collector.add(event if isinstance(event, RunEvent) else RunEvent.from_dict(event))
+        if not isinstance(event, RunEvent):
+            event = RunEvent.from_dict(event)
+        evidence = collector.add(event)
         if evidence is not None:
-            results.append(evidence)
-    return tuple(results)
+            key = (evidence.run_id, evidence.action_id or event.event_id)
+            if evidence.reconciled:
+                results.pop(key, None)  # Keep the order of the verified completions.
+            results[key] = evidence
+    return tuple(results.values())
 
 
 class _ToolEvidenceCollector:
     """Incrementally derive the same view used by completed run reports."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, include_values: bool = True) -> None:
+        # Citation resolution only needs identity and outcome. Avoid copying
+        # potentially large or sensitive arguments and results in that view.
+        self._include_values = include_values
         self._actions: dict[tuple[str | None, str], dict[str, Any]] = {}
-        self._finished: set[tuple[str | None, str]] = set()
+        self._finished: dict[tuple[str | None, str], _Outcome] = {}
 
     def add(self, event: RunEvent) -> ToolEvidence | None:
         """Consume an event and return newly completed evidence, if any."""
@@ -93,31 +104,35 @@ class _ToolEvidenceCollector:
         data = {**(metadata if isinstance(metadata, dict) else {}), **payload}
         action = data.get("action")
         action = action if isinstance(action, dict) else {}
-        if action.get("kind") and action["kind"] != "tool.call":
+        if action.get("kind") == "agent.call":
+            return None
+        if action.get("kind") and action["kind"] != "tool.call" and not payload.get("tool"):
             return None
         action_id = event.action_id or action.get("action_id") or data.get("action_id")
         key = (event.run_id, str(action_id or event.event_id))
-        if key in self._finished:
+        reconciled = event.type == "action.completed" and data.get("reconciled") is True
+        if key in self._finished and not (reconciled and self._finished[key] == "failed"):
             return None
         state = self._actions.setdefault(key, {})
-        if action.get("kind") == "tool.call":
+        if action.get("kind") == "tool.call" or payload.get("tool"):
             state["tool_name"] = action.get("name")
-            arguments = action.get("payload", {}).get("arguments")
-            if isinstance(arguments, dict):
+            body = action.get("payload")
+            arguments = body.get("arguments") if isinstance(body, dict) else None
+            if self._include_values and isinstance(arguments, dict):
                 state["arguments"] = deepcopy(arguments)
         if data.get("tool"):
             state["tool_name"] = str(data["tool"])
         arguments = data.get("args")
         # Validation failures retain their rejection details, not unvalidated
         # model input presented as if it had passed the tool's schema.
-        if isinstance(arguments, dict) and data.get("phase") != "validation":
+        if self._include_values and isinstance(arguments, dict) and data.get("phase") != "validation":
             state["arguments"] = deepcopy(arguments)
         if event.type == "action.started":
             state.setdefault("started_at", event.timestamp)
         outcome = _TERMINAL_OUTCOMES.get(event.type)
         if outcome is None or not state.get("tool_name"):
             return None
-        self._finished.add(key)
+        self._finished[key] = outcome
         self._actions.pop(key, None)
         error = data.get("error") or data.get("rejection")
         if not isinstance(error, dict):
@@ -128,7 +143,7 @@ class _ToolEvidenceCollector:
         return ToolEvidence(
             tool_name=str(state["tool_name"]),
             arguments=state.get("arguments"),
-            result=deepcopy(data.get("result")),
+            result=deepcopy(data.get("result")) if self._include_values else None,
             outcome=outcome,
             run_id=event.run_id,
             task_id=event.task_id,
@@ -139,8 +154,9 @@ class _ToolEvidenceCollector:
             started_at=started_at,
             finished_at=event.timestamp,
             duration_seconds=_duration(started_at, event.timestamp),
-            result_omitted=bool(data.get("result_omitted")) or "result" not in data,
-            error=deepcopy(error) if isinstance(error, dict) else None,
+            result_omitted=not self._include_values or bool(data.get("result_omitted")) or "result" not in data,
+            error=deepcopy(error) if self._include_values and isinstance(error, dict) else None,
+            reconciled=reconciled,
         )
 
 
