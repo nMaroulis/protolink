@@ -46,6 +46,13 @@ class WorkerTool:
     capabilities: tuple[str, ...] = ("agent.delegate",)
 
     @property
+    def _protolink_ephemeral_result(self) -> bool:
+        """Keep a child knowledge tool's visibility when called through its alias."""
+        worker = self._worker()
+        tool = worker.tools.get(self.tool_name) if worker is not None and self.tool_name is not None else None
+        return getattr(tool, "_protolink_ephemeral_result", False)
+
+    @property
     def binding(self) -> dict[str, str]:
         """Return the execution contract used for serialization/fingerprinting."""
         return {
@@ -58,14 +65,18 @@ class WorkerTool:
         """Keep live declarations local; configuration reconnects a new binding."""
         if self._parent() is not parent:
             raise ValueError(f"Worker facade '{self.name}' belongs to another parent; register a new facade")
+        self._require_worker()
 
-    def to_action(self, arguments: dict[str, Any]) -> AgentCallAction:
-        """Validate the facade shape and resolve only its exact configured route."""
+    def _require_worker(self) -> None:
         parent, worker = self._parent(), self._worker()
         if parent is None or worker is None or parent.subagents.get(self.worker_name) is not worker:
             raise ValueError(
                 f"Worker facade '{self.name}' requires its originally registered worker '{self.worker_name}'"
             )
+
+    def to_action(self, arguments: dict[str, Any]) -> AgentCallAction:
+        """Validate the facade shape and resolve only its exact configured route."""
+        self._require_worker()
         arguments = validate_tool_args(arguments, self.input_schema)
         if self.tool_name is not None:
             return AgentCallAction(agent=self.worker_name, action="tool_call", tool=self.tool_name, args=arguments)
@@ -233,6 +244,6 @@ async def execute_worker_tool(parent, facade, arguments, *, task, context, budge
         context,
         action_id=operation.action_id,
         action=operation.to_dict(),
-        result=result,
+        **({"result_omitted": True} if facade._protolink_ephemeral_result else {"result": result}),
     )
     return worker_result(action, result)

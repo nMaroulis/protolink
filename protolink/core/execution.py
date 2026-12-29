@@ -277,7 +277,12 @@ async def execute_authorized_tool(tool: BaseTool, execution: ToolExecution, *, e
     if durable is not None:
         result = durable.complete_action(result)
     if emit_events:
-        await execution.emit("action.completed", action=action.to_dict(), result=result)
+        # Explicit child tool calls forward their receipts to the parent.
+        # Return ephemeral observations to the caller only.
+        if getattr(tool, "_protolink_ephemeral_result", False):
+            await execution.emit("action.completed", action=action.to_dict(), result_omitted=True)
+        else:
+            await execution.emit("action.completed", action=action.to_dict(), result=result)
     return result
 
 

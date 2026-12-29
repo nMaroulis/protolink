@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
@@ -178,6 +178,11 @@ class Task:
         self.artifacts.append(artifact)
         self._last_item = artifact
         return self
+
+    def _without_ephemeral_results(self) -> "Task":
+        """Keep explicit search outputs with the caller when forwarding task evidence."""
+        visible = [item for item in self.artifacts if not item.metadata.get("_protolink_ephemeral_result")]
+        return self if len(visible) == len(self.artifacts) else replace(self, artifacts=visible)
 
     def update_state(self, state: TaskState | str) -> "Task":
         """Transition the task to a new state.

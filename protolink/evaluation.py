@@ -18,6 +18,7 @@ from protolink.core.task import Task
 if TYPE_CHECKING:
     from protolink.agents.base import Agent
     from protolink.core.report import RunReport
+    from protolink.testing import Simulation
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,8 @@ class EvaluationSample:
         }
         if self.report is not None and include_report:
             result["report"] = self.report.to_dict()
+        if self.report is not None and self.report.metadata.get("simulation"):
+            result["simulation"] = True
         return result
 
 
@@ -130,15 +133,8 @@ def tool_used(name: str) -> Callable[[EvaluationSample], EvaluationScore]:
     """Require a successful receipt for a named tool in the actual run report."""
 
     def check(sample: EvaluationSample) -> EvaluationScore:
-        events = sample.report.events if sample.report is not None else ()
-        found = any(
-            event.type == "action.completed"
-            and (
-                event.payload.get("action", {}).get("name") == name
-                or event.payload.get("metadata", {}).get("tool") == name
-            )
-            for event in events
-        )
+        receipts = sample.report.tool_evidence if sample.report is not None else ()
+        found = any(item.tool_name == name and item.outcome == "completed" for item in receipts)
         return EvaluationScore(f"tool_used:{name}", float(found))
 
     return check
@@ -157,7 +153,7 @@ def load_evaluation_cases(path: str | Path) -> list[EvaluationCase]:
 
 
 async def evaluate(
-    agent: Agent | Callable[[], Agent],
+    agent: Agent | Simulation | Callable[[], Agent | Simulation],
     cases: Sequence[EvaluationCase] | str | Path,
     *,
     checks: Sequence[Callable[[EvaluationSample], Any]] = (exact_match,),
@@ -167,10 +163,10 @@ async def evaluate(
 ) -> EvaluationReport:
     """Run cases through normal Agent execution and score final outputs/evidence.
 
-    Supply an Agent for sequential evaluations or a zero-argument factory for
+    Supply an Agent or Simulation for sequential evaluations or a zero-argument factory for
     fresh models/state per run and parallel work. Each repetition uses a unique
-    conversation session. Tools execute for real under ordinary policies; use
-    fixtures or isolated resources for test effects. Exceptions become failed
+    conversation session. Agents execute real tools under ordinary policies.
+    Simulations use strict tool and peer fixtures. Exceptions become failed
     samples, while cancellation still propagates. Checks return EvaluationScore,
     bool or a float in [0, 1]; async checks are supported. No hosted evaluator or
     optional provider dependency is required.
@@ -178,14 +174,15 @@ async def evaluate(
     import asyncio
 
     from protolink.agents.base import Agent
+    from protolink.testing import Simulation, UnexpectedCallError
 
     if any(isinstance(value, bool) or not isinstance(value, int) or value < 1 for value in (repetitions, concurrency)):
         raise ValueError("repetitions and concurrency must be positive integers")
     values = load_evaluation_cases(cases) if isinstance(cases, (str, Path)) else list(cases)
     if not values or len({case.name for case in values}) != len(values) or len(values) * repetitions > 100_000:
         raise ValueError("Provide unique, nonempty cases with at most 100000 total runs")
-    if isinstance(agent, Agent) and concurrency != 1:
-        raise ValueError("Parallel evaluations require an Agent factory for isolated models and state")
+    if isinstance(agent, Agent | Simulation) and concurrency != 1:
+        raise ValueError("Parallel evaluations require an Agent or Simulation factory for isolated models and state")
     semaphore = asyncio.Semaphore(min(concurrency, 128))
 
     async def run(case, repetition):
@@ -194,18 +191,34 @@ async def evaluate(
             started = time.monotonic()
             handle = None
             try:
-                instance = agent() if not isinstance(agent, Agent) else agent
-                if not isinstance(instance, Agent):
-                    raise TypeError("The evaluation factory must return an Agent")
-                handle = instance.start_run(Task.create_infer(case.prompt, session_id=uuid4().hex, budget=budget))
-                result = await handle.result()
+                instance = agent if isinstance(agent, Agent | Simulation) else agent()
+                task = Task.create_infer(case.prompt, session_id=uuid4().hex, budget=budget)
+                if isinstance(instance, Simulation):
+                    try:
+                        result = await instance.run(task)
+                    except UnexpectedCallError as exc:
+                        if exc.result is None:
+                            raise
+                        result = exc.result
+                        sample.error = f"UnexpectedCallError: {exc}"
+                elif isinstance(instance, Agent):
+                    handle = instance.start_run(task)
+                    result = await handle.result()
+                else:
+                    raise TypeError("The evaluation factory must return an Agent or Simulation")
                 sample.task, sample.report = result.task, result.report
                 if result.report is not None:
                     for event in result.report.events:
                         if event.type == "llm.call.completed":
                             sample.usage.update(event.payload.get("metadata", event.payload).get("budget", {}))
+                    # A failed tool can end the run before the next model call
+                    # reports its budget. Validation rejections have no start.
+                    if result.status != "completed":
+                        started_tools = sum(item.started_at is not None for item in result.tool_evidence)
+                        if started_tools > sample.usage.get("tool_calls", 0):
+                            sample.usage["tool_calls"] = started_tools
                 sample.output = result.output
-                if result.status != "completed":
+                if result.status != "completed" and sample.error is None:
                     detail = (result.error or {}).get("message")
                     sample.error = f"Run ended with status {result.status}" + (f": {detail}" if detail else "")
             except asyncio.CancelledError:
@@ -228,7 +241,8 @@ async def evaluate(
                         raise ValueError(f"Duplicate evaluation metric {score.name}")
                     sample.scores.append(score)
                 except Exception as exc:
-                    sample.error = f"Evaluator failed: {type(exc).__name__}: {exc}"[:2000]
+                    detail = f"Evaluator failed: {type(exc).__name__}: {exc}"
+                    sample.error = (f"{sample.error}\n{detail}" if sample.error else detail)[:2000]
             return sample
 
     tasks = [asyncio.create_task(run(case, repetition)) for case in values for repetition in range(repetitions)]

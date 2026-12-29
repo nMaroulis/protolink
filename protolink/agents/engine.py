@@ -575,6 +575,8 @@ class AgentExecutionMixin(_AgentMixinBase):
         if not callable(hook):
             return None
         try:
+            if hook_name in {"on_task_start", "on_task_end"}:
+                args = tuple(arg._without_ephemeral_results() if isinstance(arg, Task) else arg for arg in args)
             return await hook(*args, **kwargs)
         except Exception as exc:
             if hook_name not in self._telemetry_error_hooks:
@@ -671,11 +673,11 @@ class AgentExecutionMixin(_AgentMixinBase):
         if event.get("type") != "tool_result":
             return event
         tool_name = str(event.get("tool") or "")
-        knowledge = next(
-            (item for item in self.knowledge.values() if item.tool_name == tool_name),
-            None,
-        )
-        if knowledge is None:
+        # Knowledge.as_tool() can be registered without add_knowledge().
+        knowledge_name = getattr(self.tools.get(tool_name), "_protolink_knowledge_name", None)
+        if knowledge_name is None:
+            knowledge_name = next((item.name for item in self.knowledge.values() if item.tool_name == tool_name), None)
+        if knowledge_name is None:
             return event
 
         result = event.get("result")
@@ -698,7 +700,7 @@ class AgentExecutionMixin(_AgentMixinBase):
                 and math.isfinite(score)
             ]
             summary: dict[str, Any] = {
-                "knowledge": knowledge.name,
+                "knowledge": knowledge_name,
                 "hit_count": len(raw_hits),
                 "source_count": len(source_ids),
                 "source_ids": source_ids,
@@ -710,7 +712,7 @@ class AgentExecutionMixin(_AgentMixinBase):
             # summary. Rebuild it from an allowlist so sanitization remains
             # idempotent and future fields cannot expose passage content.
             summary = {
-                "knowledge": knowledge.name,
+                "knowledge": knowledge_name,
                 "hit_count": int(result_mapping.get("hit_count", 0)),
                 "source_count": int(result_mapping.get("source_count", 0)),
                 "source_ids": [str(value) for value in result_mapping.get("source_ids", []) if isinstance(value, str)],
@@ -841,14 +843,15 @@ class AgentExecutionMixin(_AgentMixinBase):
         task.update_state(TaskState.COMPLETED)
 
     @staticmethod
-    def _attach_task_output(task: Task, output: Part | Message) -> None:
+    def _attach_task_output(task: Task, output: Part | Message, *, ephemeral: bool = False) -> None:
         """Attach a completed output immediately so later failures cannot erase it."""
         if any(output is existing_part for item in (*task.messages, *task.artifacts) for existing_part in item.parts):
             return
         if isinstance(output, Message):
             task.add_message(output)
         else:
-            task.add_artifact(Artifact(parts=[output]))
+            metadata = {"_protolink_ephemeral_result": True} if ephemeral else {}
+            task.add_artifact(Artifact(parts=[output], metadata=metadata))
 
     async def execute_task(self, task: Task) -> Task:
         """
@@ -1253,7 +1256,7 @@ class AgentExecutionMixin(_AgentMixinBase):
                 cancellation=active_token,
             )
             output = Part.tool_output(call_id=call_id, result=result)
-            self._attach_task_output(task, output)
+            self._attach_task_output(task, output, ephemeral=tool._protolink_ephemeral_result)
             self._persist_task_snapshot(task)
             return output
 
@@ -1345,15 +1348,18 @@ class AgentExecutionMixin(_AgentMixinBase):
                     },
                 )
             output = Part.tool_output(call_id=call_id, result=result)
+            ephemeral = getattr(tool, "_protolink_ephemeral_result", False)
             if task is not None:
                 # The tool may already have committed an external side effect.
                 # Attach and snapshot its result before any nonessential
                 # post-action await (for example a slow telemetry exporter).
-                self._attach_task_output(task, output)
+                self._attach_task_output(task, output, ephemeral=ephemeral)
                 self._persist_task_snapshot(task)
             try:
                 if self.telemetry:
-                    await self._emit_telemetry("on_tool_end", tool_name, result)
+                    await self._emit_telemetry(
+                        "on_tool_end", tool_name, {"result_omitted": True} if ephemeral else result
+                    )
             except asyncio.CancelledError as exc:
                 if task is not None:
                     reason = (
@@ -1477,12 +1483,23 @@ class AgentExecutionMixin(_AgentMixinBase):
 
         external_observer_disabled = False
         delegation_action_id: str | None = None
+        ephemeral_observation: tuple[int, dict[str, str]] | None = None
 
         async def emit_inference_event(event: dict[str, Any]) -> None:
-            nonlocal external_observer_disabled, delegation_action_id
+            nonlocal external_observer_disabled, delegation_action_id, ephemeral_observation
             if event.get("type") == "agent_call_start":
                 delegation_action_id = event.get("action_id")
             public_event = self._sanitize_knowledge_tool_event(event)
+            if event.get("type") == "agent_call_result" and ephemeral_observation is not None:
+                # The provider just injected the child's observation. Keep it
+                # for this turn and scrub it with local search results later.
+                start, marker = ephemeral_observation
+                ephemeral_observation = None
+                assert self.llm is not None
+                for message in self.llm.history.messages_raw()[start:]:
+                    message.metadata[EPHEMERAL_TOOL_OBSERVATION_KEY] = marker
+                public_event = {**event, "result_omitted": True}
+                public_event.pop("result", None)
             self._record_inference_action_result(task, public_event)
             if task is not None and (
                 is_durable_streaming()
@@ -1650,13 +1667,21 @@ class AgentExecutionMixin(_AgentMixinBase):
             payload: dict[str, Any],
         ) -> Any:
             """Delegate work with child context and cancellation propagation."""
-            return await self._handle_agent_call(
+            nonlocal ephemeral_observation
+            child = local.get(agent_name) if action == "tool_call" else None
+            tool = child.tools.get(payload.get("tool", "")) if child is not None else None
+            result = await self._handle_agent_call(
                 agent_name,
                 action,
                 payload,
                 parent_context=active_context,
                 parent_action_id=delegation_action_id,
             )
+            if tool is not None and getattr(tool, "_protolink_ephemeral_result", False):
+                assert self.llm is not None
+                marker = {"tool": tool.name, "knowledge": getattr(tool, "_protolink_knowledge_name", None)}
+                ephemeral_observation = (len(self.llm.history), marker)
+            return result
 
         infer_kwargs: dict[str, Any] = {
             "query": query,

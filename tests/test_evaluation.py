@@ -49,6 +49,28 @@ async def test_tool_receipt_and_async_judge_are_scored():
 
 
 @pytest.mark.asyncio
+async def test_usage_counts_a_final_failed_tool_dispatch_but_excludes_validation_rejections():
+    def fetch(item: str) -> str:
+        raise TimeoutError("offline")
+
+    agent = Agent(
+        name="lookup",
+        tools=[fetch],
+        llm=MockLLM(
+            sequential_responses=[
+                {"type": "tool_call", "tool": "fetch", "args": {}},
+                {"type": "tool_call", "tool": "fetch", "args": {"item": "book"}},
+            ]
+        ),
+        verbosity=0,
+    )
+    report = await evaluate(agent, [EvaluationCase("lookup", "fetch")], checks=[tool_used("fetch")])
+    assert "offline" in report.samples[0].error
+    assert report.to_dict()["total_usage"]["tool_calls"] == 1
+    assert report.to_dict()["scores"]["tool_used:fetch"] == 0
+
+
+@pytest.mark.asyncio
 async def test_jsonl_errors_and_evaluator_errors_remain_visible(tmp_path):
     path = tmp_path / "cases.jsonl"
     path.write_text(json.dumps({"name": "c", "prompt": "hello", "expected": "hello"}) + "\n")

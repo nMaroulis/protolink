@@ -919,6 +919,63 @@ async def test_auto_retrieval_evidence_is_visible_only_to_the_active_model_loop(
     assert secret_source not in follow_up_histories[0]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["standalone", "delegation", "worker_tool"])
+async def test_knowledge_observations_stay_in_the_active_model_loop_on_local_routes(route):
+    passage = "Private passage for authorized turn only"
+    knowledge = Knowledge(lambda query: [passage], name="manual")
+    telemetry = LocalTraceTelemetry()
+    child = Agent(name="library", knowledge=knowledge, telemetry=telemetry, verbosity=0)
+    action = {"type": "tool_call", "tool": "search_manual", "args": {"query": "help"}}
+    if route == "delegation":
+        action.update(type="agent_call", agent="library", action="tool_call")
+    elif route == "worker_tool":
+        action["tool"] = "consult"
+    observed = []
+
+    def respond(history, _prompt):
+        if history.messages[-1]["role"] == "user":
+            return action
+        observed.append(passage in json.dumps(history.messages))
+        return "Found the answer."
+
+    agent = Agent(
+        name="reader",
+        llm=create_llm("mock", response_callback=respond),
+        tools=[knowledge.as_tool()] if route == "standalone" else [],
+        subagents=[child],
+        expose_tool_results=True,
+        state=["conversation"],
+        verbosity=0,
+    )
+    if route == "worker_tool":
+        agent.add_worker_tool("library", name="consult", tool="search_manual")
+    result = await agent.start_run("Find help").result()
+    assert result.output == "Found the answer."
+    assert observed == [True]
+    assert passage not in json.dumps(agent.llm.history.to_list())
+    assert passage not in json.dumps(result.report.to_dict())
+    assert passage not in json.dumps(list(telemetry.recorder.replay()))
+    (receipt,) = result.tool_evidence
+    assert receipt.outcome == "completed" and receipt.result_omitted
+
+
+@pytest.mark.asyncio
+async def test_explicit_search_still_returns_hits_without_recording_passages_in_receipts_or_traces():
+    passage = "Private passage for explicit search"
+    telemetry = LocalTraceTelemetry()
+    child = Agent(name="library", knowledge=Knowledge(lambda query: [passage], name="manual"), telemetry=telemetry)
+    parent = Agent(name="reader", subagents=[child], telemetry=telemetry)
+    parent.add_worker_tool("library", name="consult", tool="search_manual")
+    result = await parent.start_run(Task.create_tool_call("consult", {"query": "help"})).result()
+    assert result.output["hits"][0]["text"] == passage
+    assert result.tool_evidence[0].result_omitted
+    assert all(passage not in str(event.payload) for event in result.report.events if event.type.startswith("action."))
+    traces = list(telemetry.recorder.replay())
+    assert len(traces) == 2
+    assert passage not in json.dumps(traces)
+
+
 def test_required_mode_needs_model_visible_evidence() -> None:
     knowledge = create_knowledge("memory", context_max_chars=1)
     knowledge.sync.add_text("A real passage exists.", source="tiny.md")

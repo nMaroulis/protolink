@@ -773,6 +773,12 @@ knowledge observation. Application code can still request structured hits with
 `Knowledge.search()` or receive hits and citations in the `RAGAnswer` returned
 by `Agent.ask()`.
 
+The same omission applies when a model calls a standalone `Knowledge.as_tool()`
+or delegates a search to a local worker. The active model can read the passages.
+Tool receipts omit them, so [recorded fixtures](testing.md#record-tool-responses)
+cannot replay them. An explicit tool task still returns the search output to its
+caller. Treat that task and its final result as private data.
+
 For multi-tenant indexes, enforce tenant scope in the retriever or mandatory
 metadata filters. A model-proposed `where` value is untrusted input. Policy and
 the retriever must remain authoritative about which records the current run may

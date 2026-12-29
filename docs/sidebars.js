@@ -40,6 +40,7 @@ const sidebars = {
         'llm-auth',
         'context-management',
         'hooks',
+        'testing',
         'evaluation',
         'rag',
         'logging',
