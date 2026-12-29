@@ -567,6 +567,7 @@ ProtoLink provides optional capabilities for coordinating work, managing context
 - **[Durable execution](docs/content/execution-tools.md#durable-execution)** — pause for approval or input, restart and resume with committed results preserved.
 - **[Context management](docs/content/context-management.md) and [lifecycle hooks](docs/content/hooks.md)** — bounded prompts, large-result retrieval, history compaction and callbacks around model calls, observations and completion.
 - **[Model routing](docs/content/llm.md#model-routing-and-fallback)** — per-step model selection and bounded fallback within the same Agent loop.
+- **[Agent simulation](docs/content/testing.md)** — script model decisions, simulate tools, approvals and delegation, and check calls and outcomes against recorded or hand-written fixtures.
 - **[Local evaluations](docs/content/evaluation.md)** — JSONL datasets, custom checks, repetitions and experiment comparisons.
 - **[Specialist agents](docs/content/builtin-agents.md)** — `ResearchAgent`, `KnowledgeAgent`, `DatabaseAgent` and `ExplorerAgent` for web research, RAG, read-only SQL and workspace exploration.
 - **[Execution tools](docs/content/builtin-tools.md#command-execution)** — host or Docker command execution, scoped files and recoverable edits.
@@ -597,6 +598,8 @@ These runnable examples show how the components fit together, from local tools t
 - [Durable execution across application restarts](examples/durable_execution.py)
 - [Durable run inspection and continuation](examples/durable_management.py)
 - [Context management, hooks, model routing and evaluations](examples/harness_controls.py)
+- [Test a support agent with simulated tools and a reviewer](examples/simulation.py)
+- [Test a rejected booking and a successful retry](examples/simulation_booking.py)
 - [Built-in specialist agents](examples/builtin_agents.py)
 - [Offline filesystem, storage, HTTP, document and database tools](examples/generic_tools.py)
 - [Command execution, recoverable edits and verified workflows](examples/runtime_capabilities/)

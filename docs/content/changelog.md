@@ -34,6 +34,34 @@ uv add --upgrade protolink
 
 # Release Notes
 
+## [0.8.6] - Unreleased
+
+:::note Release Summary
+
+ProtoLink 0.8.6 adds [agent simulation](testing.md) to the base package. Test how
+an agent responds when inventory runs out, a booking is rejected or a user declines
+an email. Run a short offline script or keep your own model and supply the tool and
+peer responses. Check the final answer alongside the actions the agent took.
+
+:::
+
+### Added
+
+- [Agent simulation](testing.md) with `Simulation(agent)`, async and blocking runs,
+  tool and peer fixtures, simulated failures, and assertions on calls, arguments
+  and order. Unexpected calls fail the test without dispatching live tools or peers.
+- Script model turns with `tool_call()`, `agent_call()` and a final answer. Check
+  the output with `assert_completed(output=...)` and the sequence of rejected,
+  failed or completed requests with `assert_tool_outcomes()`.
+- Use `mock_approval()` to exercise both sides of an approval decision. Check
+  the request and its decision with `assert_approval_requested()`. The agent's
+  policy still decides when to request approval.
+- `record_tools(report)` extracts visible, completed tool calls as JSON fixtures
+  for repeatable tests. Simulations also work with [evaluations](evaluation.md).
+- Runnable examples cover [inventory and drafts](https://github.com/nMaroulis/protolink/blob/main/examples/simulation.py),
+  [appointment booking](https://github.com/nMaroulis/protolink/blob/main/examples/simulation_booking.py)
+  and [email approvals](https://github.com/nMaroulis/protolink/blob/main/examples/builtin_assistants.py).
+
 ## [0.8.5] - 2026-12-24 🎄
 
 :::note Latest Release

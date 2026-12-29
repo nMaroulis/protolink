@@ -15,11 +15,26 @@ python examples/swarm_invoices.py
 python examples/subagents.py
 python examples/durable_execution.py
 python examples/harness_controls.py
+python examples/simulation.py
+python examples/simulation_booking.py
+python examples/builtin_assistants.py
 python examples/worker_execution.py
 python examples/application_runtime.py
 ```
 
 These scripts need no API keys or external services. The notebook and larger projects below include their own setup instructions for optional transports and model providers.
+
+## Test decisions with a simulation
+
+Use the [simulation guide](testing.md) to follow these offline examples.
+
+| Example | What it checks |
+| --- | --- |
+| [`simulation.py`](https://github.com/nMaroulis/protolink/blob/main/examples/simulation.py) | A support agent asks for review and saves a draft when stock is available. When stock is zero it stops after the lookup. The example also records and reuses a tool response. |
+| [`simulation_booking.py`](https://github.com/nMaroulis/protolink/blob/main/examples/simulation_booking.py) | A calendar worker rejects the first slot and accepts the second. The test verifies both outcomes within a two-call budget. |
+| [`builtin_assistants.py`](https://github.com/nMaroulis/protolink/blob/main/examples/builtin_assistants.py) | The built-in Assistant tests approved and declined email requests. Neither simulation changes the demo mailbox. The separate coding demo uses a temporary repository and requires a POSIX shell and Git. |
+
+## Run controls and durable execution
 
 [`harness_controls.py`](https://github.com/nMaroulis/protolink/blob/main/examples/harness_controls.py) demonstrates scoped context-artifact retrieval, a completion hook, transient model fallback and repeated local evaluations. [`durable_management.py`](https://github.com/nMaroulis/protolink/blob/main/examples/durable_management.py) creates a pending question and exports a reusable application factory for the CLI/dashboard; it writes a private `managed-runs.sqlite` file in the current working directory. Container execution is optional and uses separately installed Docker and a pre-pulled image, as described in the [tool guide](builtin-tools.md#isolated-container-execution).
 

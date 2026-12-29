@@ -1,4 +1,4 @@
-"""Exercise all v0.7.2 tools and both Agent presets without accounts or model APIs.
+"""Test Assistant and CodeAssistant tools and email approvals offline.
 
 Run: python examples/builtin_assistants.py
 Requires a POSIX shell and Git. Only a temporary repository is modified. The
@@ -14,6 +14,7 @@ import tempfile
 from typing import Any
 
 from protolink import ApprovalDecision, Assistant, CodeAssistant, create_llm
+from protolink.testing import Simulation, tool_call
 from protolink.tools import UserInputRequest
 
 
@@ -133,11 +134,29 @@ async def main() -> None:
     message = {"to": ["colleague@example.test"], "subject": "Review", "body": "I will review the tests first."}
     assert (await assistant.call_tool("create_email_draft", **message))["id"] == "draft-1"
     assert services.sent == []  # Drafting did not deliver anything.
+
+    # Test the Assistant's email.send policy before trying the demo mailbox.
+    # The simulation replaces both the approval UI and the mailbox operation.
+    for approved in (False, True):
+        sim = Simulation(assistant, script=[tool_call("send_email", **message), "Submitted."])
+        sim.mock_approval("send_email", approved=approved)
+        sim.mock_tool("send_email", returns={"id": "simulated"})
+        run = await sim.run("Send the review update.")
+        run.assert_approval_requested("send_email", approved=approved)
+        if approved:
+            run.assert_completed(output="Submitted.")
+            run.assert_tool_called_once("send_email", **message)
+        else:
+            run.assert_failed()
+            run.assert_tool_not_called("send_email")
+        assert services.sent == []
+    print("Both approval paths passed without sending mail.")
+
     assert (await assistant.call_tool("send_email", **message))["id"] == "sent-1"
     assert len(services.drafts) == len(services.sent) == 1
     assert (await assistant.call_tool("current_datetime"))["timezone"] == "UTC"
     assert (await assistant.call_tool("calculator", expression="6 * 7"))["result"] == 42
-    print("All v0.7.2 tools and both assistant presets passed (offline).")
+    print("Assistant and CodeAssistant checks passed offline.")
 
 
 if __name__ == "__main__":

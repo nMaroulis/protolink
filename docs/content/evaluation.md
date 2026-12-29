@@ -4,7 +4,7 @@ Evaluations run an Agent against named reference cases and score its actual outp
 
 Use evaluations to answer concrete development questions: did a new prompt improve the answers, can a smaller model still handle the required tasks, or did changing a tool introduce a regression? You define the inputs and success criteria; `evaluate()` runs the cases and collects the results.
 
-"Local" refers to the evaluation runner and reports. Your Agent can use a local or hosted LLM, and its normal model calls and tool execution still take place. Evaluation does not change the Agent's inference loop.
+"Local" refers to the evaluation runner and reports. The configured model still runs for every repetition, whether you choose a hosted provider, a local model or a scripted `MockLLM`. Use a [simulation](testing.md) to replace tool and peer responses with fixtures.
 
 Start with this complete example, which needs only the base package and no model or credentials:
 
@@ -35,7 +35,7 @@ asyncio.run(main())
 
 Save it as `evaluate_agent.py` and run `python evaluate_agent.py`. It performs six runs: two cases repeated three times, with up to two runs active concurrently. The default checks require completed execution and an output equal to `expected`. The JSON file contains each run's output, scores, errors and execution measurements.
 
-`evaluate()` uses ordinary Agent runs, so tools execute under their normal capabilities, approvals and budgets. Use mocked integrations or isolated application resources for experiments with external effects. Every repetition receives a distinct session. A zero-argument factory creates a fresh Agent and model per sample; supplying one Agent is supported for sequential execution.
+`evaluate()` accepts an `Agent` or a [`Simulation`](testing.md). An Agent executes real tools under its normal capabilities, approvals and budgets. A Simulation supplies tool and peer responses from fixtures. Unexpected calls fail the sample and its report retains the execution evidence. Every repetition receives a distinct session. Pass a zero-argument factory for parallel runs or a single instance for sequential execution.
 
 ## Cases, checks and reports
 
@@ -120,7 +120,7 @@ report = await evaluate(
 report.save("experiment.json")
 ```
 
-Case names must be unique; JSONL files are limited to 10,000 records and one million characters per record. Experiments allow up to 100,000 total samples and cap active concurrency at 128. Parallel evaluations require a factory to avoid sharing conversation/model state. A factory should return a fresh Agent on every call and every repetition still executes real work.
+Case names must be unique. JSONL files are limited to 10,000 records and one million characters per record. Experiments allow up to 100,000 total samples and cap active concurrency at 128. Parallel evaluations require a factory that returns a fresh Agent or Simulation with independent model state for each sample.
 
 The default check, `exact_match`, compares the final output to `expected` using Python equality. Every sample also receives `execution_completed`. Use checks suited to the task rather than treating one metric as a universal measure of quality:
 
