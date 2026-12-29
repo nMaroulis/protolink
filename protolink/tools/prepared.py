@@ -52,5 +52,5 @@ class PreparedTool(Tool):
         raise RuntimeError("Prepared tools must execute through an Agent with authorization")
 
     async def execute_authorized(self, execution: ToolExecution) -> Any:
-        """Execute one prepared operation using its live runtime context."""
-        return await self._checked_result(await self._execute_prepared(execution), as_json=execution.as_json)
+        """Return the prepared operation's value to the Agent dispatcher for validation."""
+        return await self._execute_prepared(execution)

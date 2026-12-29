@@ -154,7 +154,7 @@ from protolink.llms.prompts import (
 from protolink.llms.serialization import json_history_default
 from protolink.tools import BaseTool
 from protolink.tools.schema import validate_tool_args
-from protolink.tools.tool import _call_tool_for_task
+from protolink.tools.tool import _dispatch_tool
 from protolink.types import LLMProvider, LLMType, ReasoningLevel
 from protolink.utils.logging import get_logger
 
@@ -1867,12 +1867,14 @@ class LLM(ABC):
                                     cancellation_token,
                                     as_json=True,
                                 ),
-                                emit_events=callable(getattr(tool, "execute_authorized", None)),
+                                # Inference emits its own receipts with result visibility applied.
+                                # Prepared tools can still emit progress through execution.emit().
+                                emit_events=False,
                             )
                         else:
                             if cancellation_token is not None:
                                 cancellation_token.raise_if_cancelled()
-                            tool_result = await _call_tool_for_task(tool, tool_args)
+                            tool_result = await _dispatch_tool(tool, tool_args)
                     except ToolRejectedError as error:
                         tool_rejection = error
                         tool_result = None
@@ -1936,6 +1938,8 @@ class LLM(ABC):
                     continue
 
                 source_metadata = _source_metadata(tool, tool_result)
+                if durable is not None and durable.reconciled:
+                    source_metadata["reconciled"] = True
                 history_tool_result = _history_safe_result(tool_result)
                 execution_tool_result = (
                     _history_safe_result(history_tool_result, snapshot=True) if expose_tool_results else None

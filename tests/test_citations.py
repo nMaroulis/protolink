@@ -181,6 +181,32 @@ def test_citations_only_read_the_redacted_answer_and_ignore_duplicate_events():
     assert not RunReport().citations
 
 
+@pytest.mark.parametrize("replacement", ["[REDACTED]", "masked"])
+def test_redaction_cannot_turn_two_calls_into_one_citable_action(tmp_path, replacement):
+    from protolink import SQLiteRunStore
+
+    sim = Simulation(
+        Agent(name="shop", tools=[stock]),
+        script=[
+            tool_call("stock", sku="tea"),
+            tool_call("stock", sku="mug"),
+            tool_call("stock", sku="cup"),
+            "One [cite:shop.stock]. Two [cite:shop.stock#2].",
+        ],
+    )
+    result = sim.mock_tool("stock", returns=7).sync.run("check")
+    assert [c.claim for c in result.citations] == ["Two"]
+    policy = RedactionPolicy(sensitive_keys=frozenset({"action_id", "event_id"}), replacement=replacement)
+    store = SQLiteRunStore(tmp_path / "reports.db", redaction_policy=policy)
+    store.save_report(result.report)
+    for report in (result.report.redacted(policy), store.get_report(result.report.context.run_id)):
+        assert not report.evidence and not report.citations
+        assert report.unresolved_citations == ("[cite:shop.stock]", "[cite:shop.stock#2]")
+    # Masking only the first pair must not renumber a later call as #1 or #2.
+    partial = RedactionPolicy(sensitive_values=frozenset(ref.action_id for ref in result.evidence[:2]))
+    assert not result.report.redacted(partial).citations
+
+
 def test_ambiguous_identifiers_do_not_link_unrelated_artifacts():
     def completion(run, worker):
         # Older envelopes can carry the action ID only inside the payload.

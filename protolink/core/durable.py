@@ -323,6 +323,11 @@ class DurableRun:
         return action
 
     @property
+    def reconciled(self) -> bool:
+        """Whether trusted application code supplied the committed outcome."""
+        return self.entry is not None and self.entry.get("reconciled") is True
+
+    @property
     def tool_charged(self) -> bool:
         return self.entry is not None and self.entry.get("tool_charged", False)
 

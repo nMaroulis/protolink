@@ -793,8 +793,13 @@ except ToolOutputError as error:
 
 The decorator preserves the Python function. Call through the agent or a
 `Tool` wrapper to apply the contract. `Tool.from_callable` and `PreparedTool`
-accept the same options. By default output schemas describe results and
-validation is off.
+accept the same options. The agent checks the value returned by a custom
+`Tool.__call__` or `execute_authorized` implementation too. By default output
+schemas describe results and validation is off.
+
+Inference reports omit tool results unless you set `expose_tool_results=True`
+on the executing agent. This includes prepared tools. Keep sensitive values
+out of any progress events you emit yourself.
 
 Set `output_schema` to override the return annotation. ProtoLink checks the JSON
 representation. Calling a `Tool` directly or using a standalone, non-durable
@@ -826,7 +831,9 @@ whether a repair callback is configured. Bump `execution_version` when changing 
 callback implementation. For an uncertain write, verify the external outcome first.
 `agent.reconcile(run_id, action_id, result=verified_value)` checks that value
 against the contract without invoking either callback or tool. If validation fails,
-the action stays unresolved.
+the action stays unresolved. After a successful resume, the tool receipt
+and any citations of that result carry `reconciled=True`. The original
+failure remains in the event history.
 
 [Simulation](testing.md) checks the final fixture value without invoking your tool
 or its repair callback. Try `python examples/tool_contracts.py` or

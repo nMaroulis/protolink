@@ -8,6 +8,7 @@ from protolink import (
     Agent,
     AgentHooks,
     ContextPolicy,
+    RunAction,
     RunEvent,
     RunHandle,
     RunReport,
@@ -16,6 +17,8 @@ from protolink import (
     create_llm,
 )
 from protolink.core.evidence import collect_tool_evidence
+from protolink.testing import record_tools
+from protolink.tools.prepared import PreparedTool
 
 
 def scripted(name, responses, **kwargs):
@@ -97,13 +100,24 @@ def test_evidence_distinguishes_policy_and_validation_rejections_from_executed_e
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("exposed", [False, True])
-async def test_inference_evidence_respects_explicit_result_visibility(streaming, exposed):
-    agent = scripted("evidence-visibility", [tool_call(key=7), "done"], expose_tool_results=exposed)
-
-    @agent.tool
-    def lookup(key: int) -> dict:
+@pytest.mark.parametrize("prepared", [False, True])
+async def test_inference_evidence_respects_explicit_result_visibility(streaming, exposed, prepared):
+    def lookup(key: int) -> dict[str, int | str]:
         return {"key": key, "value": "private-marker"}
 
+    def prepare(args, context):
+        return RunAction(kind="lookup.read", name="Read", payload={"arguments": args})
+
+    async def execute(execution):
+        await execution.emit("lookup.progress", count=1)
+        return lookup(**execution.authorization.action.payload["arguments"])
+
+    tool = (
+        PreparedTool(lookup, prepare=prepare, execute=execute, capabilities=(), validate_output=True)
+        if prepared
+        else lookup
+    )
+    agent = scripted("shop", [tool_call(key=7), "Found [cite:shop.lookup]"], tools=[tool], expose_tool_results=exposed)
     task = Task.create_infer(prompt="lookup key seven")
     if streaming:
         result = await RunHandle.start(agent, task).result()
@@ -112,15 +126,22 @@ async def test_inference_evidence_respects_explicit_result_visibility(streaming,
     else:
         report = RunReport.from_task(await agent.handle_task(task))
     (evidence,) = report.tool_evidence
+    assert sum(event.type == "action.completed" for event in report.events) == 1
+    assert report.citations[0].action_id == evidence.action_id
+    if prepared:
+        assert any(event.type == "lookup.progress" and event.action_id == evidence.action_id for event in report.events)
     assert evidence.tool_name == "lookup" and evidence.arguments == {"key": 7}
     assert evidence.outcome == "completed"
     assert evidence.result_omitted is not exposed
     assert evidence.started_at and evidence.finished_at and evidence.duration_seconds is not None
     if exposed:
         assert evidence.result == {"key": 7, "value": "private-marker"}
+        assert record_tools(report)[0]["result"] == evidence.result
     else:
         assert evidence.result is None
         assert "private-marker" not in str(report.to_dict())
+        with pytest.raises(ValueError, match="visible"):
+            record_tools(report)
 
 
 @pytest.mark.asyncio

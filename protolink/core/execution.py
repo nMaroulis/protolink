@@ -237,29 +237,33 @@ async def execute_authorized_tool(tool: BaseTool, execution: ToolExecution, *, e
     """
     execution.check()
     from protolink.core.durable import current_durable_run
+    from protolink.tools.tool import _dispatch_tool
+
+    action = execution.authorization.action
+    # A prepared action may use a domain-specific label. Keep the actual
+    # registered tool name on the receipt without mutating the authorized action.
+    identity = {"tool": tool.name} if action.name != tool.name or action.kind != "tool.call" else {}
+
+    async def emit_completion(value: Any, **metadata: Any) -> None:
+        # Child calls forward receipts to the parent. Keep ephemeral observations private.
+        if getattr(tool, "_protolink_ephemeral_result", False):
+            metadata.update(result_omitted=True, **_source_metadata(tool, value))
+        else:
+            metadata["result"] = value
+        await execution.emit("action.completed", action=action.to_dict(), **identity, **metadata)
 
     durable = current_durable_run()
     if durable is not None:
         replay, result = durable.start_action()
         if replay:
+            if emit_events and durable.reconciled:
+                await emit_completion(result, reconciled=True)
             return result
-    action = execution.authorization.action
-    # A prepared action may use a domain-specific label. Keep the actual
-    # registered tool name on the receipt without mutating the authorized action.
-    identity = {"tool": tool.name} if action.name != tool.name or action.kind != "tool.call" else {}
     if emit_events:
         await execution.emit("action.started", action=action.to_dict(), **identity)
     execution.check()
     try:
-        hook = getattr(tool, "execute_authorized", None)
-        if callable(hook):
-            result = await hook(execution)
-        elif execution.as_json:
-            from protolink.tools.tool import _call_tool_for_task
-
-            result = await _call_tool_for_task(tool, action.payload["arguments"])
-        else:
-            result = await tool(**action.payload["arguments"])
+        result = await _dispatch_tool(tool, action.payload["arguments"], execution=execution)
         # An uncancelable external call may finish after cancellation was
         # requested. Its result must not become a successful observation.
         if execution.context.canceled:
@@ -297,18 +301,7 @@ async def execute_authorized_tool(tool: BaseTool, execution: ToolExecution, *, e
     if durable is not None:
         result = durable.complete_action(result)
     if emit_events:
-        # Explicit child tool calls forward their receipts to the parent.
-        # Return ephemeral observations to the caller only.
-        if getattr(tool, "_protolink_ephemeral_result", False):
-            await execution.emit(
-                "action.completed",
-                action=action.to_dict(),
-                result_omitted=True,
-                **identity,
-                **_source_metadata(tool, result),
-            )
-        else:
-            await execution.emit("action.completed", action=action.to_dict(), result=result, **identity)
+        await emit_completion(result)
     return result
 
 

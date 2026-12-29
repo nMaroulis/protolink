@@ -10,7 +10,18 @@ from typing import Annotated
 import pytest
 from pydantic import BaseModel, Field
 
-from protolink import Agent, CheckpointMismatchError, Part, RunAction, SQLiteRunStore, Task, Tool, ToolOutputError
+from protolink import (
+    Agent,
+    CheckpointMismatchError,
+    DurableExecutionError,
+    Part,
+    RunAction,
+    RunReport,
+    SQLiteRunStore,
+    Task,
+    Tool,
+    ToolOutputError,
+)
 from protolink.cli import main as cli
 from protolink.llms import MockLLM
 from protolink.testing import Simulation, agent_call, tool_call
@@ -190,8 +201,60 @@ async def test_bad_result_stops_multipart_dispatch_and_reconciliation_checks_fin
             agent.reconcile(run_id, action_id, result="42")
         assert agent.durability.get(run_id).status == "uncertain"
         agent.reconcile(run_id, action_id, result=42)
-        assert await agent.resume(run_id) == "sent"
+        resumed = await agent.resume_task(run_id)
+        assert resumed.get_output() == "sent"
+        report = RunReport.from_task(resumed)
+        charge_receipt, notify_receipt = report.tool_evidence
+        assert charge_receipt.action_id == action_id and charge_receipt.reconciled
+        assert charge_receipt.outcome == "completed" and charge_receipt.result == 42
+        assert report.evidence[0].reconciled and not notify_receipt.reconciled
         assert calls == ["charge", "notify"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exposed", [False, True])
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_verified_recovery_can_be_cited_without_repeating_the_action(tmp_path, exposed, delegated):
+    model = MockLLM(
+        sequential_responses=[tool_call("price").model_dump(exclude_none=True), "Verified [cite:shop.price]."]
+    )
+    path = tmp_path / "runs.db"
+    shop = Agent(name="shop", llm=model, durability=None if delegated else path, expose_tool_results=exposed)
+    calls = []
+
+    @shop.tool(validate_output=True)
+    def price() -> str:
+        calls.append("price")
+        return 77
+
+    agent = shop
+    if delegated:
+        request = agent_call("shop", "get price").model_dump(exclude_none=True)
+        lead_model = MockLLM(sequential_responses=[request, "Checked [cite:shop.price]."])
+        agent = Agent(name="lead", subagents=[shop], llm=lead_model, durability=path)
+    failed = await agent.start_run("quote").result()
+    (original,) = failed.tool_evidence
+    root_id = failed.report.context.run_id
+    assert original.outcome == "failed" and not failed.evidence
+    if delegated:
+        with pytest.raises(DurableExecutionError, match="child run ID"):
+            agent.reconcile(root_id, original.parent_action_id, result=77)
+    with pytest.raises(ToolOutputError):
+        agent.reconcile(original.run_id, original.action_id, result=77)
+    agent.reconcile(original.run_id, original.action_id, result="verified-price")
+    if delegated:
+        with pytest.raises(DurableExecutionError, match="child run ID"):
+            agent.reconcile(root_id, original.parent_action_id, result="overwrite")
+    report = RunReport.from_task(await agent.resume_task(root_id))
+    saved = RunReport.from_dict(json.loads(json.dumps(report.to_dict())))
+    assert calls == ["price"] and any(event.type == "action.failed" for event in saved.events)
+    (receipt,) = saved.tool_evidence
+    (citation,) = saved.citations
+    assert receipt.reconciled and citation.reconciled and not saved.unresolved_citations
+    assert receipt.action_id == citation.action_id == original.action_id
+    assert receipt.result_omitted is not exposed
+    assert receipt.result == ("verified-price" if exposed else None)
+    assert ("verified-price" in json.dumps(saved.to_dict())) is exposed
 
 
 @pytest.mark.asyncio
@@ -240,6 +303,39 @@ async def test_prepared_execution_validates_the_authorized_return():
     result = await Agent(name="meter", tools=[tool]).start_run(Task.create_tool_call("reading", {})).result()
     assert result.status == "failed"
     assert result.tool_evidence[0].error["code"] == "invalid_tool_output"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authorized", [False, True])
+async def test_custom_executors_cannot_bypass_the_registered_contract(authorized):
+    calls = []
+
+    class AuthorizedTool(Tool):
+        async def execute_authorized(self, execution):
+            calls.append("execute")
+            return "7"
+
+    class CustomTool(Tool):
+        async def __call__(self, **kwargs):
+            calls.append("execute")
+            return "7"
+
+    def repair(value):
+        calls.append("repair")
+        return int(value)
+
+    cls = AuthorizedTool if authorized else CustomTool
+    tool = cls.from_callable(reading, validate_output=True)
+    model = MockLLM(sequential_responses=[tool_call("reading").model_dump(exclude_none=True), "done"])
+    agent = Agent(name="meter", tools=[tool], llm=model)
+    with pytest.raises(ToolOutputError):
+        await agent.call_tool("reading")
+    for request in ("read", Task.create_tool_call("reading", {})):
+        result = await agent.start_run(request).result()
+        assert result.error["code"] == "invalid_tool_output" and not result.evidence
+    checked = cls.from_callable(reading, validate_output=True, repair_output=repair)
+    assert await Agent(name="meter", tools=[checked]).call_tool("reading") == 7
+    assert calls == ["execute"] * 4 + ["repair"]
 
 
 def test_incomplete_or_unsupported_contracts_fail_before_invocation():

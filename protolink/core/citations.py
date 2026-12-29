@@ -55,6 +55,7 @@ class EvidenceRef:
     rank: int | None = None
     memory_key: str | None = None
     memory_version: int | None = None
+    reconciled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Return a detached, JSON-compatible reference."""
@@ -80,7 +81,8 @@ def collect_evidence(report: RunReport) -> tuple[EvidenceRef, ...]:
         if isinstance(action_id, str) and isinstance(artifact_id, str) and artifact_id:
             artifacts[action_id].add(artifact_id)
     collector = _ToolEvidenceCollector(include_values=False)
-    seen = set()
+    completions: dict[tuple[str | None, str], tuple[str, str]] = {}
+    ambiguous = set()
     sources = []
     for event in report.events:
         receipt = collector.add(event)
@@ -90,8 +92,19 @@ def collect_evidence(report: RunReport) -> tuple[EvidenceRef, ...]:
         data = payload.get("metadata", payload)
         if not isinstance(data, dict):
             data = payload
+        action = payload.get("action")
         action_id = receipt.action_id if receipt is not None else event.action_id or data.get("action_id")
-        if not isinstance(action_id, str) or not action_id or (event.run_id, action_id) in seen:
+        if not action_id and isinstance(action, dict):
+            action_id = action.get("action_id")
+        if not isinstance(action_id, str) or not action_id:
+            continue
+        # Redaction may collapse different actions onto one ID. A forwarded
+        # copy retains its original event ID and timestamp when normalized again.
+        key = (event.run_id, action_id)
+        completion = (str(payload.get("event_id") or event.event_id), event.timestamp)
+        if key in completions:
+            if completions[key] != completion:
+                ambiguous.add(key)
             continue
         if receipt is not None and receipt.agent_name:
             agent, tool = receipt.agent_name, receipt.tool_name
@@ -99,7 +112,6 @@ def collect_evidence(report: RunReport) -> tuple[EvidenceRef, ...]:
         else:
             # Explicit worker facades emit the authorized agent.call directly.
             # Model-selected consultations use the LLM event envelope.
-            action = payload.get("action")
             if isinstance(action, dict) and action.get("kind") == "agent.call":
                 request = action.get("payload")
                 if not isinstance(request, dict) or request.get("action") != "infer":
@@ -113,7 +125,7 @@ def collect_evidence(report: RunReport) -> tuple[EvidenceRef, ...]:
                 continue
             tool = None
             name = f"agent:{agent}"
-        seen.add((event.run_id, action_id))
+        completions[key] = completion
         source = EvidenceRef(
             label=name,
             agent_name=agent,
@@ -123,6 +135,7 @@ def collect_evidence(report: RunReport) -> tuple[EvidenceRef, ...]:
             task_id=event.task_id,
             parent_action_id=event.parent_action_id,
             delegation_id=event.delegation_id,
+            reconciled=receipt.reconciled if receipt is not None else False,
         )
         publication = data.get("publication")
         if tool == "swarm_publish" and isinstance(publication, dict):
@@ -134,9 +147,13 @@ def collect_evidence(report: RunReport) -> tuple[EvidenceRef, ...]:
     # An unqualified name is safe only when there is one completed call.
     counts = Counter(source.label for source, _ in sources)
     action_counts = Counter(source.action_id for source, _ in sources)
+    # A missing occurrence would shift all later numbered markers for that name.
+    ambiguous_names = {source.label for source, _ in sources if (source.run_id, source.action_id) in ambiguous}
     positions = Counter()
     references = []
     for source, hits in sources:
+        if source.label in ambiguous_names:
+            continue
         # Artifacts carry an action ID but no run ID. Never guess when two
         # workers reused an ID or multiple results claim the same action.
         candidates = artifacts.get(source.action_id)

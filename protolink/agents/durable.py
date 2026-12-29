@@ -6,6 +6,7 @@ from typing import Any
 
 from protolink.agents._roster import local_agents
 from protolink.core.durable import RunInterrupted, _json, configuration_fingerprint, resume_response
+from protolink.core.run_context import RunContext
 from protolink.core.task import Task, TaskState
 from protolink.storage.durable import SCHEMA_VERSION, CheckpointMismatchError, DurableExecutionError
 
@@ -153,6 +154,18 @@ class AgentDurableMixin(_AgentMixinBase):
             )
             if entry is None or entry["state"] not in {"executing", "uncertain"}:
                 raise DurableExecutionError("Action is not an unresolved execution")
+            if child_task := entry.get("child_task"):
+                # Replacing the delegation would bypass a pending child contract
+                # or discard the receipt the application just verified.
+                child_id = RunContext.from_task(Task.from_dict(child_task)).run_id
+                child = self.durability.get(child_id)
+                if child is not None and any(
+                    item["state"] in {"executing", "uncertain"} or item.get("reconciled")
+                    for item in child.data["actions"].values()
+                ):
+                    raise DurableExecutionError(
+                        "Reconcile the child run ID and its unresolved action ID, then resume the root run"
+                    )
             # Reconciliation supplies the final data. Never run a tool or its repair
             # callback to infer what an earlier, possibly committed action returned.
             tool = owner.tools.get(entry.get("tool_name"))

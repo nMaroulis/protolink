@@ -1,7 +1,7 @@
 import inspect
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from protolink.core.actions import RunAction
 from protolink.core.run_context import RunContext
@@ -18,6 +18,9 @@ from protolink.tools.schema import (
     validate_tool_args,
     validate_tool_output,
 )
+
+if TYPE_CHECKING:
+    from protolink.core.execution import ToolExecution
 
 ActionBuilder = Callable[[dict[str, Any], RunContext], RunAction | Awaitable[RunAction]]
 """Callable that enriches a tool action before policy evaluation."""
@@ -273,8 +276,17 @@ class Tool(BaseTool):
         return prepared.with_artifacts(prepared.artifacts)
 
 
-async def _call_tool_for_task(tool: BaseTool, arguments: dict[str, Any]) -> Any:
-    """Use the checked JSON for task output and history, preserving custom dispatch."""
-    if isinstance(tool, Tool) and tool.validate_output and type(tool).__call__ is Tool.__call__:
-        return await tool._invoke(arguments, as_json=True)
-    return await tool(**arguments)
+async def _dispatch_tool(tool: BaseTool, arguments: dict[str, Any], *, execution: "ToolExecution | None" = None) -> Any:
+    """Check the actual executor's return before it reaches task storage or history."""
+    as_json = execution is None or execution.as_json
+    hook = getattr(tool, "execute_authorized", None) if execution is not None else None
+    if callable(hook):
+        result = await hook(execution)
+    elif isinstance(tool, Tool) and type(tool).__call__ is Tool.__call__:
+        # Native invocation already checks its return, including one-shot repair.
+        return await tool._invoke(arguments, as_json=as_json)
+    else:
+        result = await tool(**arguments)
+    if isinstance(tool, Tool) and tool.validate_output:
+        return await tool._checked_result(result, as_json=as_json)
+    return result

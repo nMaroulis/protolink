@@ -81,6 +81,11 @@ line break or marker becomes `citation.claim`. Adjacent markers such as
   When multiple workers reuse an action ID, cite the worker and tool by name.
   The reference leaves `artifact_id` empty if the link is ambiguous.
 
+After [reconciling a durable tool call](tool.md#validate-tool-outputs), a resumed
+run can cite the verified outcome. Check `citation.reconciled` to distinguish
+an application-supplied result from the tool's original return. The event
+history retains the original failure.
+
 If an answer requires sources, check both `result.citations` and
 `result.unresolved_citations`. A resolved marker confirms that the action happened.
 Your application still needs to check whether the result supports the claim and
@@ -88,7 +93,9 @@ whether all required claims have sources.
 
 Reports derive references from recorded events and final task data. Reloading a
 report never calls a tool or reads current shared memory. Redaction can remove the
-information needed to resolve a link. References omit tool values and passages.
+information needed to resolve a link. If two completions in the same run have
+the same masked action ID, neither can supply a citation. References omit tool
+values and passages.
 Ranked [knowledge](rag.md) hits use an opaque `source_id` when a source is present.
 Use `Agent.ask()` and its existing `Citation` records for passage-level details.
 Treat claim text, tool names and memory keys as application data when sharing reports.

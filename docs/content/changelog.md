@@ -60,6 +60,13 @@ another agent can rely on it. Both features work offline with the base package.
 
 ### Fixed
 
+- Keep prepared tool results private in inference reports unless the agent
+  enables `expose_tool_results`. Each call emits one completion.
+- Check the actual return value of custom `Tool` executors before recording
+  a successful result or passing it to the model.
+- Let resumed runs cite a verified reconciliation while preserving the failed
+  event. Reconcile a delegated tool on its child run so the worker checks its
+  own contract. Leave citations unresolved when redaction merges action IDs.
 - Use the validated JSON for tool receipts, delegated results and saved reports.
   Pydantic models retain their serialization aliases and excluded fields stay
   out of persisted results.
