@@ -1327,7 +1327,7 @@ class AgentExecutionMixin(_AgentMixinBase):
                     durable.mark_tool_charged()
             with execution_scope(task), sync_execution_scope(self.sync_execution, self._sync_workers):
                 result = await execute_authorized_tool(
-                    tool, ToolExecution(authorization, context, active_budget_enforcer, active_token)
+                    tool, ToolExecution(authorization, context, active_budget_enforcer, active_token, as_json=True)
                 )
             post_action_decision = active_budget_enforcer.evaluate()
             if not post_action_decision.allowed:

@@ -37,7 +37,7 @@ class PreparedTool(Tool):
             name=template.name,
             description=template.description,
             input_schema=template.input_schema,
-            output_schema=template.output_schema,
+            output_schema=None if validate_output else template.output_schema,
             tags=template.tags,
             func=signature,
             capabilities=capabilities,
@@ -53,4 +53,4 @@ class PreparedTool(Tool):
 
     async def execute_authorized(self, execution: ToolExecution) -> Any:
         """Execute one prepared operation using its live runtime context."""
-        return await self._checked_result(await self._execute_prepared(execution))
+        return await self._checked_result(await self._execute_prepared(execution), as_json=execution.as_json)

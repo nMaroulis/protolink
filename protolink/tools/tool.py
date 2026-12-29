@@ -145,11 +145,13 @@ class Tool(BaseTool):
         else:
             self.input_schema = normalize_schema(self.input_schema, title=f"{self.name}Input")
         # Output Schema
-        if self.output_schema is None:
+        if self.output_schema is None and not self.validate_output:
             self.output_schema = infer_output_schema(self.func, title=f"{self.name}Output")
         else:
             self.output_schema = normalize_output_schema(
-                self.output_schema, title=f"{self.name}Output", validate=self.validate_output
+                self._type_hints.get("return", Any) if self.output_schema is None else self.output_schema,
+                title=f"{self.name}Output",
+                validate=self.validate_output,
             )
 
         if not isinstance(self.validate_output, bool):
@@ -193,6 +195,9 @@ class Tool(BaseTool):
         exceptions retain their ordinary execution-failure behavior.
         """
 
+        return await self._invoke(kwargs, as_json=False)
+
+    async def _invoke(self, kwargs: dict[str, Any], *, as_json: bool) -> Any:
         kwargs = self.validate_args(kwargs)
         is_async = inspect.iscoroutinefunction(self.func) or inspect.iscoroutinefunction(
             getattr(self.func, "__call__", None)  # noqa: B004 - detect async callable instances
@@ -203,15 +208,15 @@ class Tool(BaseTool):
             result = self.func(**kwargs)
         if inspect.isawaitable(result):
             result = await result
-        return await self._checked_result(result)
+        return await self._checked_result(result, as_json=as_json)
 
-    async def _checked_result(self, result: Any) -> Any:
+    async def _checked_result(self, result: Any, *, as_json: bool = False) -> Any:
         """Validate once and optionally repair data without repeating the operation."""
         if not self.validate_output:
             return result
         assert isinstance(self.output_schema, dict)
         try:
-            validate_tool_output(self.name, result, self.output_schema)
+            data = validate_tool_output(self.name, result, self.output_schema)
         except ToolOutputError:
             if self.repair_output is None:
                 raise
@@ -226,8 +231,8 @@ class Tool(BaseTool):
                     result = await result
             except Exception:
                 raise ToolOutputError(self.name, "output repair failed") from None
-            validate_tool_output(self.name, result, self.output_schema)
-        return result
+            data = validate_tool_output(self.name, result, self.output_schema)
+        return data if as_json else result
 
     async def prepare_action(self, arguments: dict[str, Any], context: RunContext) -> RunAction:
         """Build the concrete runtime action evaluated before this tool runs.
@@ -266,3 +271,10 @@ class Tool(BaseTool):
             raise TypeError("Tool action_builder must return RunAction")
         prepared = prepared.with_capabilities(self.capabilities or ())
         return prepared.with_artifacts(prepared.artifacts)
+
+
+async def _call_tool_for_task(tool: BaseTool, arguments: dict[str, Any]) -> Any:
+    """Use the checked JSON for task output and history, preserving custom dispatch."""
+    if isinstance(tool, Tool) and tool.validate_output and type(tool).__call__ is Tool.__call__:
+        return await tool._invoke(arguments, as_json=True)
+    return await tool(**arguments)

@@ -10,7 +10,7 @@ from typing import Annotated
 import pytest
 from pydantic import BaseModel, Field
 
-from protolink import Agent, CheckpointMismatchError, Part, RunAction, Task, Tool, ToolOutputError
+from protolink import Agent, CheckpointMismatchError, Part, RunAction, SQLiteRunStore, Task, Tool, ToolOutputError
 from protolink.cli import main as cli
 from protolink.llms import MockLLM
 from protolink.testing import Simulation, agent_call, tool_call
@@ -76,6 +76,53 @@ async def test_nested_schema_validation_keeps_original_objects_and_defaults():
     value = {"amounts": [1]}
     checked = await Tool.from_callable(lambda: value, output_schema=schema, validate_output=True)()
     assert checked is value and "unit" not in value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["task", "durable", "inference", "delegated", "simulation"])
+async def test_checked_model_uses_the_same_json_in_evidence_artifacts_and_saved_reports(tmp_path, mode):
+    class Price(BaseModel):
+        amount: float = Field(serialization_alias="unit_price")
+        supplier_note: str = Field(exclude=True)
+
+    value = Price(amount=12.50, supplier_note="internal-only")
+    expected = {"unit_price": 12.50}
+    step = tool_call("lookup")
+    if mode == "delegated":
+        step = agent_call("shop", step)
+    answer = "A mug costs $12.50 [cite:shop.lookup]."
+    model = MockLLM(sequential_responses=[step.model_dump(exclude_none=True), answer])
+    shop = Agent(
+        name="shop",
+        llm=model if mode == "inference" else None,
+        durability=tmp_path / "checkpoints.db" if mode == "durable" else None,
+        expose_tool_results=True,
+    )
+
+    @shop.tool(validate_output=True)
+    def lookup() -> Price:
+        return value
+
+    assert shop.tools["lookup"].output_schema["required"] == ["unit_price"]
+    if mode == "task":
+        assert await shop.call_tool("lookup") is value
+    store = SQLiteRunStore(tmp_path / "reports.db")
+    if mode == "simulation":
+        result = await Simulation(shop, script=[step, answer]).mock_tool("lookup", returns=value).run("price")
+        store.save_report(result.report)
+    else:
+        target = Agent(name="lead", llm=model, subagents=[shop]) if mode == "delegated" else shop
+        request = Task.create_tool_call("lookup", {}) if mode in {"task", "durable"} else "price"
+        result = await target.start_run(request, store=store).result()
+    assert result.status == "completed" and result.error is None
+    if mode in {"task", "durable"}:
+        assert result.output == expected
+    else:
+        assert result.citations[0].agent_name == "shop" and not result.unresolved_citations
+    saved = store.get_report(result.report.context.run_id)
+    assert saved.citations == result.citations
+    assert saved.tool_evidence[0].result == expected
+    assert "internal-only" not in json.dumps(saved.to_dict(), allow_nan=False)
 
 
 @pytest.mark.asyncio
@@ -327,6 +374,12 @@ def test_doctor_loads_local_modules_without_polluting_json_or_import_path(tmp_pa
         "from protolink import Agent\nprint('startup')\nshop = Agent(name='shop')\n"
         "@shop.tool(validate_output=True)\ndef stock() -> int:\n    '''Read count.'''\n    raise AssertionError\n"
     )
+    if sys.flags.safe_path:
+        # In isolated mode only explicitly importable modules are eligible.
+        assert cli(["doctor", "--tools", "shop_diagnostic:shop", "--json"]) == 1
+        output = capsys.readouterr()
+        assert "ModuleNotFoundError" in output.out and "startup" not in output.err
+        monkeypatch.syspath_prepend(str(tmp_path))
     before = list(sys.path)
     try:
         assert cli(["doctor", "--tools", "shop_diagnostic:shop", "--json"]) == 0

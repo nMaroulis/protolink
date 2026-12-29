@@ -797,8 +797,12 @@ accept the same options. By default output schemas describe results and
 validation is off.
 
 Set `output_schema` to override the return annotation. ProtoLink checks the JSON
-representation and returns the original Python value on success. Numeric strings
-fail a number check. Supported checks include nested objects and arrays,
+representation. Calling a `Tool` directly or using a standalone, non-durable
+`agent.call_tool()` preserves the Python value. Tasks, model history, simulations
+and saved reports use the checked JSON. For Pydantic models, the inferred
+contract respects serialization aliases and excludes fields marked `exclude=True`.
+
+Numeric strings fail a number check. Supported checks include nested objects and arrays,
 required fields, unions, nulls, enums, constants, ranges, lengths and patterns.
 `format` is descriptive. Local `$defs` references can include additional constraints.
 A missing contract, recursive reference or unsupported assertion such as

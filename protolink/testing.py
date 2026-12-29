@@ -309,7 +309,7 @@ class _FixtureTool:
         result = self._fixtures.dispatch(self._agent, self.name, arguments)
         if getattr(self._tool, "validate_output", False):
             assert isinstance(self.output_schema, dict)
-            validate_tool_output(self.name, result, self.output_schema)
+            return validate_tool_output(self.name, result, self.output_schema)
         return result
 
 

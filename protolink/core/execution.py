@@ -183,6 +183,9 @@ class ToolExecution:
     context: RunContext
     budget: BudgetEnforcer
     cancellation: CancellationToken | None = None
+    # Direct calls can also happen inside an active task. Only callers that
+    # send a value to the task protocol or model history request JSON.
+    as_json: bool = False
 
     @property
     def task_id(self) -> str | None:
@@ -249,7 +252,14 @@ async def execute_authorized_tool(tool: BaseTool, execution: ToolExecution, *, e
     execution.check()
     try:
         hook = getattr(tool, "execute_authorized", None)
-        result = await hook(execution) if callable(hook) else await tool(**action.payload["arguments"])
+        if callable(hook):
+            result = await hook(execution)
+        elif execution.as_json:
+            from protolink.tools.tool import _call_tool_for_task
+
+            result = await _call_tool_for_task(tool, action.payload["arguments"])
+        else:
+            result = await tool(**action.payload["arguments"])
         # An uncancelable external call may finish after cancellation was
         # requested. Its result must not become a successful observation.
         if execution.context.canceled:

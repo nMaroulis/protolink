@@ -132,7 +132,9 @@ def _looks_like_json_schema(schema: dict[str, Any]) -> bool:
     return bool(JSON_SCHEMA_KEYS.intersection(schema.keys()))
 
 
-def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
+def _annotation_to_schema(
+    annotation: Any, *, mode: typing.Literal["validation", "serialization"] = "validation"
+) -> dict[str, Any]:
     """Convert a Python type annotation to a JSON schema dictionary."""
     if annotation in (Any, object) or annotation is inspect._empty:
         return {}
@@ -160,10 +162,10 @@ def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
         return {"type": "null"}
 
     if _is_pydantic_model(annotation):
-        return _inline_refs(annotation.model_json_schema())
+        return _inline_refs(annotation.model_json_schema(mode=mode))
 
     try:
-        generated = TypeAdapter(annotation).json_schema()
+        generated = TypeAdapter(annotation).json_schema(mode=mode)
     except Exception:
         pass
     else:
@@ -190,7 +192,7 @@ def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
             required: list[str] = []
             total = bool(getattr(annotation, "__total__", True))
             for name, ann in getattr(annotation, "__annotations__", {}).items():
-                props[name] = _annotation_to_schema(ann)
+                props[name] = _annotation_to_schema(ann, mode=mode)
                 if total:
                     required.append(name)
             schema: dict[str, Any] = {"type": "object", "properties": props}
@@ -199,7 +201,7 @@ def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
             return schema
 
         if is_dataclass(annotation):
-            props = {f.name: _annotation_to_schema(f.type) for f in fields(annotation)}
+            props = {f.name: _annotation_to_schema(f.type, mode=mode) for f in fields(annotation)}
             required = [f.name for f in fields(annotation) if f.default is MISSING and f.default_factory is MISSING]
             schema = {"type": "object", "properties": props}
             if required:
@@ -207,7 +209,9 @@ def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
             return schema
 
         if isinstance(annotation, type) and hasattr(annotation, "__annotations__"):
-            props = {k: _annotation_to_schema(v) for k, v in getattr(annotation, "__annotations__", {}).items()}
+            props = {
+                k: _annotation_to_schema(v, mode=mode) for k, v in getattr(annotation, "__annotations__", {}).items()
+            }
             return {"type": "object", "properties": props}
 
         return {}
@@ -216,7 +220,7 @@ def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
     if origin in (typing.Union, types.UnionType):
         variants = [a for a in args if a is not type(None)]
         has_none = len(variants) != len(args)
-        any_of = [_annotation_to_schema(v) for v in variants] or [{}]
+        any_of = [_annotation_to_schema(v, mode=mode) for v in variants] or [{}]
         if has_none:
             any_of.append({"type": "null"})
         return {"anyOf": any_of}
@@ -224,12 +228,12 @@ def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
     # list/tuple/set => array
     if origin in (list, tuple, set):
         item_ann = args[0] if args else Any
-        return {"type": "array", "items": _annotation_to_schema(item_ann)}
+        return {"type": "array", "items": _annotation_to_schema(item_ann, mode=mode)}
 
     # dict => object
     if origin is dict:
         value_ann = args[1] if len(args) == 2 else Any
-        return {"type": "object", "additionalProperties": _annotation_to_schema(value_ann)}
+        return {"type": "object", "additionalProperties": _annotation_to_schema(value_ann, mode=mode)}
 
     # Literal => enum
     if origin is typing.Literal:
@@ -560,6 +564,8 @@ def _check_output_constraints(value: Any, schema: dict[str, Any], path: str) -> 
 
 def normalize_output_schema(schema: Any, *, title: str, validate: bool) -> dict[str, Any]:
     """Keep malformed JSON Schema declarations out of the legacy field-map path."""
+    if validate and not isinstance(schema, dict):
+        return _with_title(_annotation_to_schema(schema, mode="serialization"), title)
     if validate and isinstance(schema, dict):
         if not schema:
             raise ValueError("output needs a concrete return annotation or output_schema")
@@ -657,11 +663,11 @@ def _check_materialized(name: str, value: Any) -> None:
             _check_materialized(name, getattr(value, field.name))
 
 
-def validate_tool_output(name: str, value: Any, schema: dict[str, Any]) -> None:
-    """Check the JSON representation without replacing the caller's Python value."""
+def validate_tool_output(name: str, value: Any, schema: dict[str, Any]) -> Any:
+    """Return the exact JSON representation checked against the output contract."""
     try:
         _check_materialized(name, value)
-        data = to_jsonable_python(value)
+        data = to_jsonable_python(value, by_alias=True)
     except ToolOutputError:
         raise
     except Exception:
@@ -670,6 +676,7 @@ def validate_tool_output(name: str, value: Any, schema: dict[str, Any]) -> None:
         _validate_json_schema_value(data, schema, "output", strict=True)
     except ValueError as exc:
         raise ToolOutputError(name, str(exc)) from None
+    return data
 
 
 def _coerce_with_annotation(value: Any, annotation: Any, path: str) -> Any:

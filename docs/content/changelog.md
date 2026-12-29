@@ -60,6 +60,9 @@ another agent can rely on it. Both features work offline with the base package.
 
 ### Fixed
 
+- Use the validated JSON for tool receipts, delegated results and saved reports.
+  Pydantic models retain their serialization aliases and excluded fields stay
+  out of persisted results.
 - Keep the registered tool identity when resuming a prepared action with a
   different display name. Durable runs check the enforced output contract on
   resume and validate externally verified results during reconciliation.

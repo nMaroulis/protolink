@@ -156,6 +156,8 @@ From a repository checkout, try `protolink doctor --tools examples.tool_contract
 Only load trusted modules. Python runs module-level code and the selected factory.
 The check inspects registered tools without invoking their bodies. Startup messages
 printed by the module or factory go to standard error so JSON stays readable.
+When Python runs with `-I` or `-P`, the module must already be on the import path.
+The command respects Python's safe path setting.
 
 Missing descriptions, ambiguous schemas and unsupported parameters produce warnings
 and leave the exit code at zero. An invalid target exits with code 1. In JSON,

@@ -142,7 +142,6 @@ class AgentDurableMixin(_AgentMixinBase):
             candidates.extend(local_agents(candidate).values())
         if owner is None:
             raise CheckpointMismatchError("Checkpoint is outside this configured local agent tree")
-        encoded = _json(result)
         token, record = self.durability.acquire(run_id, checkpoint.agent_name, checkpoint.data)
         try:
             if record.data.get("version") != SCHEMA_VERSION or record.data.get(
@@ -160,8 +159,8 @@ class AgentDurableMixin(_AgentMixinBase):
             if tool is not None and getattr(tool, "validate_output", False) is True:
                 from protolink.tools.schema import validate_tool_output
 
-                validate_tool_output(tool.name, encoded, tool.output_schema)
-            entry.update(state="succeeded", result=encoded, reconciled=True)
+                result = validate_tool_output(tool.name, result, tool.output_schema)
+            entry.update(state="succeeded", result=_json(result), reconciled=True)
             self.durability.save(run_id, token, "ready", record.data)
         finally:
             self.durability.release(run_id, token)

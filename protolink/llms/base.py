@@ -154,6 +154,7 @@ from protolink.llms.prompts import (
 from protolink.llms.serialization import json_history_default
 from protolink.tools import BaseTool
 from protolink.tools.schema import validate_tool_args
+from protolink.tools.tool import _call_tool_for_task
 from protolink.types import LLMProvider, LLMType, ReasoningLevel
 from protolink.utils.logging import get_logger
 
@@ -1860,14 +1861,18 @@ class LLM(ABC):
                             tool_result = await execute_authorized_tool(
                                 tool,
                                 ToolExecution(
-                                    authorization, active_context, active_budget_enforcer, cancellation_token
+                                    authorization,
+                                    active_context,
+                                    active_budget_enforcer,
+                                    cancellation_token,
+                                    as_json=True,
                                 ),
                                 emit_events=callable(getattr(tool, "execute_authorized", None)),
                             )
                         else:
                             if cancellation_token is not None:
                                 cancellation_token.raise_if_cancelled()
-                            tool_result = await tool(**tool_args)
+                            tool_result = await _call_tool_for_task(tool, tool_args)
                     except ToolRejectedError as error:
                         tool_rejection = error
                         tool_result = None
