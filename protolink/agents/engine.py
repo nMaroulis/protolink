@@ -45,7 +45,7 @@ from protolink.core.policy import (
 from protolink.core.run_context import RunContext
 from protolink.core.swarm_budget import current_swarm_budget
 from protolink.core.task import TaskState
-from protolink.core.tool_errors import ToolRejectedError
+from protolink.core.tool_errors import ToolOutputError, ToolRejectedError
 from protolink.core.workers import sync_execution_scope
 from protolink.llms.delegation import validate_delegation_request
 from protolink.llms.history import EPHEMERAL_TOOL_OBSERVATION_KEY, ConversationHistory
@@ -481,6 +481,8 @@ class AgentExecutionMixin(_AgentMixinBase):
                         outputs.append(output)
                         self._attach_task_output(task, output)
                         self._persist_task_snapshot(task)
+                        if self._invalid_tool_output(output):
+                            break
                     elif part.type == "infer" or (
                         part.type == "text" and task.metadata.get("a2a_inbound") is True and self.llm is not None
                     ):
@@ -542,7 +544,7 @@ class AgentExecutionMixin(_AgentMixinBase):
             self._persist_task_snapshot(task)
             yield TaskErrorEvent(
                 task_id=task.id,
-                error_code="task_failed",
+                error_code=e.code if isinstance(e, ToolOutputError) else "task_failed",
                 error_message=str(e),
                 recoverable=False,
             )
@@ -794,6 +796,14 @@ class AgentExecutionMixin(_AgentMixinBase):
         return part.content.get("state") in {"input-required", "input_required"}
 
     @staticmethod
+    def _invalid_tool_output(output: Part | Message) -> bool:
+        """An operation ran but its output cannot be used by any subsequent part."""
+        if not isinstance(output, Part) or output.type != "tool_output":
+            return False
+        error = output.as_tool_output().error
+        return isinstance(error, dict) and error.get("code") == ToolOutputError.code and "status" not in error
+
+    @staticmethod
     def _part_error_message(part: Part) -> str | None:
         """Extract a user-facing error message from an output part, if any."""
         if part.type == "error" and isinstance(part.content, dict):
@@ -843,7 +853,9 @@ class AgentExecutionMixin(_AgentMixinBase):
         task.update_state(TaskState.COMPLETED)
 
     @staticmethod
-    def _attach_task_output(task: Task, output: Part | Message, *, ephemeral: bool = False) -> None:
+    def _attach_task_output(
+        task: Task, output: Part | Message, *, ephemeral: bool = False, action_id: str | None = None
+    ) -> None:
         """Attach a completed output immediately so later failures cannot erase it."""
         if any(output is existing_part for item in (*task.messages, *task.artifacts) for existing_part in item.parts):
             return
@@ -851,7 +863,7 @@ class AgentExecutionMixin(_AgentMixinBase):
             task.add_message(output)
         else:
             metadata = {"_protolink_ephemeral_result": True} if ephemeral else {}
-            task.add_artifact(Artifact(parts=[output], metadata=metadata))
+            task.add_artifact(Artifact(parts=[output], metadata=metadata, action_id=action_id))
 
     async def execute_task(self, task: Task) -> Task:
         """
@@ -999,6 +1011,9 @@ class AgentExecutionMixin(_AgentMixinBase):
                         # Persist each completed boundary. If a later part
                         # fails, callers still see which operations succeeded.
                         self._persist_task_snapshot(task)
+                        if self._invalid_tool_output(output):
+                            # Leave the durable cursor on this action until reconciliation.
+                            break
                         if durable is not None:
                             durable.data["outputs"][str(index)] = {
                                 "kind": "message" if isinstance(output, Message) else "part",
@@ -1246,7 +1261,7 @@ class AgentExecutionMixin(_AgentMixinBase):
         if isinstance(tool, WorkerTool):
             if task is None:
                 raise ValueError("Worker facade execution requires a native parent task")
-            result = await execute_worker_tool(
+            result, delegation_id = await execute_worker_tool(
                 self,
                 tool,
                 args,
@@ -1256,7 +1271,7 @@ class AgentExecutionMixin(_AgentMixinBase):
                 cancellation=active_token,
             )
             output = Part.tool_output(call_id=call_id, result=result)
-            self._attach_task_output(task, output, ephemeral=tool._protolink_ephemeral_result)
+            self._attach_task_output(task, output, ephemeral=tool._protolink_ephemeral_result, action_id=delegation_id)
             self._persist_task_snapshot(task)
             return output
 
@@ -1353,7 +1368,7 @@ class AgentExecutionMixin(_AgentMixinBase):
                 # The tool may already have committed an external side effect.
                 # Attach and snapshot its result before any nonessential
                 # post-action await (for example a slow telemetry exporter).
-                self._attach_task_output(task, output, ephemeral=ephemeral)
+                self._attach_task_output(task, output, ephemeral=ephemeral, action_id=authorization.action.action_id)
                 self._persist_task_snapshot(task)
             try:
                 if self.telemetry:
@@ -1411,6 +1426,10 @@ class AgentExecutionMixin(_AgentMixinBase):
                 raise
             if self.telemetry:
                 await self._emit_telemetry("on_tool_end", tool_name, None, error=str(e))
+            if isinstance(e, ToolOutputError):
+                if task is not None:
+                    await record_task_blocker(task, e)
+                return Part.tool_output(call_id=call_id, error=e.to_dict())
             return Part.tool_output(
                 call_id=call_id,
                 error={"message": str(e)},
@@ -2021,6 +2040,7 @@ class AgentExecutionMixin(_AgentMixinBase):
                         "step": 0,
                         "tool": tool.name,
                         "result": summary,
+                        "retrieval_sources": [stable_id("source", hit.source) if hit.source else None for hit in hits],
                         "action_id": authorization.action.action_id,
                     }
                 )
@@ -2163,7 +2183,7 @@ class AgentExecutionMixin(_AgentMixinBase):
                 await queue.put(
                     TaskErrorEvent(
                         task_id=task_id,
-                        error_code="llm_stream_failed",
+                        error_code=exc.code if isinstance(exc, ToolOutputError) else "llm_stream_failed",
                         error_message=str(exc),
                         recoverable=False,
                     )
@@ -2372,6 +2392,8 @@ class AgentExecutionMixin(_AgentMixinBase):
                 f"Delegated agent '{agent_name}' requires additional input before it can complete the task"
             )
         if state is TaskState.FAILED:
+            if failure := ToolOutputError._from_metadata(result_task.metadata):
+                raise failure
             request_parts = [
                 part for message in result_task.messages if message.id in request_item_ids for part in message.parts
             ]

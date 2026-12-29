@@ -141,6 +141,27 @@ When `--agent-url` is provided, the CLI probes the agent card endpoint at `/.wel
 
 This makes `doctor` useful both as a local sanity check and as a support artifact. If a user says "my agent cannot be discovered" or "run replay is empty," asking them to paste `protolink doctor --registry-url ... --store ... --json` gives you the high-level environment shape immediately.
 
+### Inspect tool contracts
+
+Run `protolink doctor --tools` to check the built-in tools. Point it at an importable
+agent or a synchronous, zero-argument agent factory to inspect your own tools.
+
+```bash
+protolink doctor --tools
+protolink doctor --tools my_app:agent
+protolink doctor --tools my_app:create_agent --json
+```
+
+From a repository checkout, try `protolink doctor --tools examples.tool_contracts:shop --json`.
+Only load trusted modules. Python runs module-level code and the selected factory.
+The check inspects registered tools without invoking their bodies. Startup messages
+printed by the module or factory go to standard error so JSON stays readable.
+
+Missing descriptions, ambiguous schemas and unsupported parameters produce warnings
+and leave the exit code at zero. An invalid target exits with code 1. In JSON,
+each tool check includes `metadata.issues` and `metadata.validate_output`. See
+[tool output validation](tool.md#validate-tool-outputs) for runtime checks.
+
 ## Registry
 
 List agents from a running HTTP registry:
@@ -314,7 +335,7 @@ Both expose the same durable controls in the dashboard's Runs tab. The factory i
 ```bash
 protolink --version
 protolink init agent [path] [--template basic|tool] [--force]
-protolink doctor [--agent-url URL] [--registry-url URL] [--store PATH] [--json]
+protolink doctor [--tools [MODULE:AGENT]] [--agent-url URL] [--registry-url URL] [--store PATH] [--json]
 protolink registry list --url URL [--name NAME] [--role ROLE] [--tag TAG] [--json]
 protolink registry inspect SELECTOR --url URL [--json]
 protolink run list [--store PATH] [--limit N] [--json]

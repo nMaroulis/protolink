@@ -11,6 +11,7 @@ python examples/llm_auth_cloud.py
 python examples/swarm.py
 python examples/swarm_registry.py
 python examples/swarm_investigation.py
+python examples/tool_contracts.py
 python examples/swarm_invoices.py
 python examples/subagents.py
 python examples/durable_execution.py
@@ -32,6 +33,7 @@ Use the [simulation guide](testing.md) to follow these offline examples.
 | --- | --- |
 | [`simulation.py`](https://github.com/nMaroulis/protolink/blob/main/examples/simulation.py) | A support agent asks for review and saves a draft when stock is available. When stock is zero it stops after the lookup. The example also records and reuses a tool response. |
 | [`simulation_booking.py`](https://github.com/nMaroulis/protolink/blob/main/examples/simulation_booking.py) | A calendar worker rejects the first slot and accepts the second. The test verifies both outcomes within a two-call budget. |
+| [`tool_contracts.py`](https://github.com/nMaroulis/protolink/blob/main/examples/tool_contracts.py) | Check a price, catch an invalid return value and trace a simulated answer to the price lookup. See [tool output validation](tool.md#validate-tool-outputs). |
 | [`builtin_assistants.py`](https://github.com/nMaroulis/protolink/blob/main/examples/builtin_assistants.py) | The built-in Assistant tests approved and declined email requests. Neither simulation changes the demo mailbox. The separate coding demo uses a temporary repository and requires a POSIX shell and Git. |
 
 ## Run controls and durable execution
@@ -112,7 +114,8 @@ uses a named shipping service in a running registry.
 [`swarm_investigation.py`](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_investigation.py)
 joins synthetic billing, usage and support records. An agent publishes a
 new finding, two peers repeat their checks for the affected accounts and
-a verifier checks the results before the leader responds.
+a verifier checks the results before the leader responds. The example prints
+the [citations](citations.md) for four claims, including the exact version of the shared finding.
 
 [`swarm_invoices.py`](https://github.com/nMaroulis/protolink/blob/main/examples/swarm_invoices.py)
 imports invoices into a task board, reassigns blocked work and uses

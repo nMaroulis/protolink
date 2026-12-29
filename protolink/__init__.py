@@ -72,6 +72,7 @@ from protolink.core import (
 from protolink.core.admission import RunAdmissionError
 from protolink.core.answers import AnswerEvent
 from protolink.core.approvals import ApprovalBroker, ApprovalScope
+from protolink.core.citations import EvidenceRef, RunCitation
 from protolink.core.durable import RunInterrupted, RunInterruption
 from protolink.core.handoff import RunHandoff
 from protolink.core.hooks import AgentHooks, FinalResponse, ModelRequest, ToolObservation
@@ -159,7 +160,7 @@ from protolink.storage.durable import (
 from protolink.strategies import Competitive, Cooperative, Hierarchical, ParallelStrategy, Reviewer, VerificationError
 from protolink.swarm import Swarm
 from protolink.telemetry import LocalTraceRecorder, LocalTraceTelemetry
-from protolink.tools import BaseTool, Tool, ToolCorrectionLimitError, ToolRejectedError
+from protolink.tools import BaseTool, Tool, ToolCorrectionLimitError, ToolOutputError, ToolRejectedError
 from protolink.transport import (
     RetryPolicy,
     TransportConfig,
@@ -232,6 +233,7 @@ __all__ = [
     "EvaluationSample",
     "EvaluationScore",
     "EventSink",
+    "EvidenceRef",
     "ExplorerAgent",
     "FinalResponse",
     "Flow",
@@ -277,6 +279,7 @@ __all__ = [
     "RunBudget",
     "RunBusyError",
     "RunCheckpoint",
+    "RunCitation",
     "RunContext",
     "RunEvent",
     "RunHandle",
@@ -332,6 +335,7 @@ __all__ = [
     "ToolEvidence",
     "ToolObservation",
     "ToolOutcome",
+    "ToolOutputError",
     "ToolRejectedError",
     "ToolStep",
     "TransportConfig",

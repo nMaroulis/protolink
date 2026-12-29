@@ -5,14 +5,18 @@ from typing import Any, ClassVar
 
 from protolink.core.actions import RunAction
 from protolink.core.run_context import RunContext
+from protolink.core.tool_errors import ToolOutputError
 from protolink.core.workers import SyncExecution, current_sync_execution, run_sync
 from protolink.tools.base import BaseTool
 from protolink.tools.schema import (
     _safe_get_type_hints,
+    check_output_schema,
     infer_input_schema,
     infer_output_schema,
+    normalize_output_schema,
     normalize_schema,
     validate_tool_args,
+    validate_tool_output,
 )
 
 ActionBuilder = Callable[[dict[str, Any], RunContext], RunAction | Awaitable[RunAction]]
@@ -41,12 +45,15 @@ class Tool(BaseTool):
     capabilities: Collection[str] | None = None
     action_builder: ActionBuilder | None = field(default=None, repr=False)
     sync_execution: SyncExecution | None = None
+    validate_output: bool = False
+    repair_output: Callable[[Any], Any] | None = field(default=None, repr=False)
     _signature: inspect.Signature = field(init=False, repr=False)
     _type_hints: dict[str, Any] = field(init=False, repr=False, default_factory=dict)
     _protolink_builtin_id: str | None = field(init=False, repr=False, default=None)
     _protolink_knowledge_tool: bool = field(init=False, repr=False, default=False)
     _protolink_knowledge_name: str | None = field(init=False, repr=False, default=None)
     _protolink_ephemeral_result: bool = field(init=False, repr=False, default=False)
+    _protolink_swarm_publish: bool = field(init=False, repr=False, default=False)
     _protolink_supervision_tool: bool = field(init=False, repr=False, default=False)
     _protolink_validates_args: ClassVar[bool] = True
 
@@ -64,6 +71,8 @@ class Tool(BaseTool):
         capabilities: Collection[str] | None = None,
         action_builder: ActionBuilder | None = None,
         sync_execution: SyncExecution | None = None,
+        validate_output: bool = False,
+        repair_output: Callable[[Any], Any] | None = None,
     ) -> "Tool":
         """Create a reusable tool from a typed Python callable.
 
@@ -78,6 +87,8 @@ class Tool(BaseTool):
             description: Tool purpose; defaults to the callable's docstring.
             input_schema: Optional schema overriding inferred keyword arguments.
             output_schema: Optional schema overriding the return annotation.
+            validate_output: Strictly check the returned value against the output schema.
+            repair_output: Optional one-shot transformation of an invalid return value.
             tags: Optional discovery and presentation labels.
             examples: Optional examples advertised on the agent's skill card.
             capabilities: Permission capabilities required before execution.
@@ -113,6 +124,8 @@ class Tool(BaseTool):
             capabilities=capabilities,
             action_builder=action_builder,
             sync_execution=sync_execution,
+            validate_output=validate_output,
+            repair_output=repair_output,
         )
 
     def __post_init__(self) -> None:
@@ -135,7 +148,16 @@ class Tool(BaseTool):
         if self.output_schema is None:
             self.output_schema = infer_output_schema(self.func, title=f"{self.name}Output")
         else:
-            self.output_schema = normalize_schema(self.output_schema, title=f"{self.name}Output")
+            self.output_schema = normalize_output_schema(
+                self.output_schema, title=f"{self.name}Output", validate=self.validate_output
+            )
+
+        if not isinstance(self.validate_output, bool):
+            raise TypeError("validate_output must be a boolean")
+        if self.repair_output is not None and (not callable(self.repair_output) or not self.validate_output):
+            raise ValueError("repair_output requires a callable and validate_output=True")
+        if self.validate_output:
+            check_output_schema(self.output_schema)
 
         if self.tags is None:
             self.tags = []
@@ -180,7 +202,31 @@ class Tool(BaseTool):
         else:
             result = self.func(**kwargs)
         if inspect.isawaitable(result):
-            return await result
+            result = await result
+        return await self._checked_result(result)
+
+    async def _checked_result(self, result: Any) -> Any:
+        """Validate once and optionally repair data without repeating the operation."""
+        if not self.validate_output:
+            return result
+        assert isinstance(self.output_schema, dict)
+        try:
+            validate_tool_output(self.name, result, self.output_schema)
+        except ToolOutputError:
+            if self.repair_output is None:
+                raise
+            try:
+                if (self.sync_execution or current_sync_execution()) == "thread" and not inspect.iscoroutinefunction(
+                    self.repair_output
+                ):
+                    result = await run_sync(self.repair_output, result)
+                else:
+                    result = self.repair_output(result)
+                if inspect.isawaitable(result):
+                    result = await result
+            except Exception:
+                raise ToolOutputError(self.name, "output repair failed") from None
+            validate_tool_output(self.name, result, self.output_schema)
         return result
 
     async def prepare_action(self, arguments: dict[str, Any], context: RunContext) -> RunAction:

@@ -154,6 +154,13 @@ class AgentDurableMixin(_AgentMixinBase):
             )
             if entry is None or entry["state"] not in {"executing", "uncertain"}:
                 raise DurableExecutionError("Action is not an unresolved execution")
+            # Reconciliation supplies the final data. Never run a tool or its repair
+            # callback to infer what an earlier, possibly committed action returned.
+            tool = owner.tools.get(entry.get("tool_name"))
+            if tool is not None and getattr(tool, "validate_output", False) is True:
+                from protolink.tools.schema import validate_tool_output
+
+                validate_tool_output(tool.name, encoded, tool.output_schema)
             entry.update(state="succeeded", result=encoded, reconciled=True)
             self.durability.save(run_id, token, "ready", record.data)
         finally:

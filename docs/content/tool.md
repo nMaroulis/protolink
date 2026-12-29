@@ -11,6 +11,7 @@ import ApiReference, {
 Tools extend agent capabilities with additional functions. They enable LLMs and agents to interact with external systems, execute code, access data and perform specialized tasks that go beyond pure text generation.
 
 ProtoLink derives argument schemas from type hints, validates each call and applies the agent's policies before execution. The model can select a registered tool, or your application can call a known tool directly without a model.
+Use [output validation](#validate-tool-outputs) when downstream decisions depend on the shape of a returned value.
 
 ```python
 from protolink import Agent
@@ -351,6 +352,8 @@ The protocol is the smallest contract understood by Agent registration and execu
     capabilities: Collection[str] | None = None,
     action_builder: ActionBuilder | None = None,
     sync_execution: Literal["inline", "thread"] | None = None,
+    validate_output: bool = False,
+    repair_output: Callable[[Any], Any] | None = None,
 )`}
   source="https://github.com/nMaroulis/protolink/blob/main/protolink/tools/tool.py#L22"
 >
@@ -395,6 +398,8 @@ For ordinary functions, use `agent.add_tool(func)` or `@agent.tool` to infer nam
       Override synchronous execution for this tool; <code>None</code> inherits the executing agent's default.
       Standalone tools default to inline execution. Async callables are awaited directly in either mode.
     </ApiField>
+    <ApiField name="validate_output" type="bool" defaultValue="False">Check the returned value against the advertised schema.</ApiField>
+    <ApiField name="repair_output" type="Callable[[Any], Any] | None" defaultValue="None">Transform an invalid result once, then check it again. Requires output validation.</ApiField>
   </ApiFields>
 </ApiSection>
 
@@ -425,6 +430,8 @@ For ordinary functions, use `agent.add_tool(func)` or `@agent.tool` to infer nam
     capabilities: Collection[str] | None = None,
     action_builder: ActionBuilder | None = None,
     sync_execution: Literal["inline", "thread"] | None = None,
+    validate_output: bool = False,
+    repair_output: Callable[[Any], Any] | None = None,
 ) -> Tool`}
   source="https://github.com/nMaroulis/protolink/blob/main/protolink/tools/tool.py"
 >
@@ -434,7 +441,7 @@ Create a reusable tool from a synchronous or asynchronous callable. The default 
 <ApiSection title="Parameters"><ApiFields ariaLabel="Tool from_callable parameters">
   <ApiField name="func" type="Callable[..., Any]" required>Original callable retained as <code>tool.func</code>. The factory does not replace or execute it.</ApiField>
   <ApiField name="name, description" type="str | None" defaultValue="None">Optional public metadata overrides. All arguments after <code>func</code> are keyword-only.</ApiField>
-  <ApiField name="input_schema, output_schema, tags, examples, capabilities, action_builder, sync_execution">The same schema, discovery, permission, preview and execution metadata accepted by the explicit constructor.</ApiField>
+  <ApiField name="input_schema, output_schema, tags, examples, capabilities, action_builder, sync_execution, validate_output, repair_output">The same schema, discovery, permission, preview and execution options accepted by the explicit constructor.</ApiField>
 </ApiFields></ApiSection>
 
 <ApiSection title="Returns"><ApiFields ariaLabel="Tool from_callable return value">
@@ -525,7 +532,7 @@ Validate keyword arguments and invoke the wrapped Python callable. A synchronous
 <ApiSection title="Returns">
   <ApiFields ariaLabel="Tool call return value">
     <ApiField name="result" type="Any">
-      Direct or awaited result from <code>func</code>. <code>output_schema</code> advertises this value but is not enforced here.
+      Direct or awaited result from <code>func</code>, checked against <code>output_schema</code> when <code>validate_output=True</code>.
     </ApiField>
   </ApiFields>
 </ApiSection>
@@ -677,6 +684,10 @@ Existing `Tool`, built-in, MCP and custom tool objects retain their metadata and
     examples: list[Any] | None = None,
     capabilities: list[str] | tuple[str, ...] | set[str] | None = None,
     action_builder: ActionBuilder | None = None,
+    sync_execution: Literal["inline", "thread"] | None = None,
+    *,
+    validate_output: bool = False,
+    repair_output: Callable[[Any], Any] | None = None,
 ) -> ToolCallableT | Callable[[ToolCallableT], ToolCallableT]`}
   source="https://github.com/nMaroulis/protolink/blob/main/protolink/agents/mixins.py#L783"
 >
@@ -695,7 +706,7 @@ Wrap a Python callable in `Tool`, register it immediately on this Agent and sync
       Explicit JSON Schema or legacy field map. <code>None</code> infers a schema from the decorated function's signature and type hints.
     </ApiField>
     <ApiField name="output_schema" type="dict[str, Any] | None" defaultValue="None">
-      Explicit result schema. <code>None</code> infers it from the return annotation; it is advertised but does not validate the returned runtime value.
+      Explicit result schema. <code>None</code> infers it from the return annotation. Enforcement is opt-in.
     </ApiField>
     <ApiField name="tags" type="list[str] | None" defaultValue="None">
       Discovery labels copied to the generated <code>AgentSkill</code>.
@@ -709,6 +720,9 @@ Wrap a Python callable in `Tool`, register it immediately on this Agent and sync
     <ApiField name="action_builder" type="ActionBuilder | None" defaultValue="None">
       Optional sync or async builder for action metadata and approval-preview artifacts. It runs after argument validation and before policy evaluation.
     </ApiField>
+    <ApiField name="sync_execution" type={'Literal["inline", "thread"] | None'} defaultValue="None">Override the agent's synchronous execution mode.</ApiField>
+    <ApiField name="validate_output" type="bool" defaultValue="False">Check results against the declared or inferred schema.</ApiField>
+    <ApiField name="repair_output" type="Callable[[Any], Any] | None" defaultValue="None">Transform an invalid result once when validation is enabled.</ApiField>
   </ApiFields>
 </ApiSection>
 
@@ -749,6 +763,70 @@ async def book_hotel(booking: BookingRequest) -> dict[str, str]:
 ```
 
 The inferred input schema is a JSON Schema object with a nested `booking` property. Runtime calls such as `{"booking": {"location": "Athens", "guests": "2"}}` are coerced before the function receives a `BookingRequest` instance. Missing required fields, unexpected fields, invalid enums and incompatible scalar values fail validation before reaching user code. Inference reports these as no-change rejections; direct `Tool` validation raises `ValueError`.
+
+### Validate tool outputs
+
+Suppose a supplier returns the text “unavailable” where your checkout expects
+a number. Enable `validate_output` on the price lookup to catch that response
+before an agent uses it in a total.
+
+```python
+from protolink import Agent, ToolOutputError
+
+shop = Agent(name="shop")
+prices = {"mug": 12.50, "tea": "unavailable"}
+
+
+@shop.tool(validate_output=True)
+def get_price(product_id: str) -> float:
+    """Look up the unit price in dollars."""
+    return prices[product_id]
+
+
+assert shop.sync.call_tool("get_price", product_id="mug") == 12.50
+try:
+    shop.sync.call_tool("get_price", product_id="tea")
+except ToolOutputError as error:
+    assert error.to_dict()["code"] == "invalid_tool_output"
+    print(error.reason)
+```
+
+The decorator preserves the Python function. Call through the agent or a
+`Tool` wrapper to apply the contract. `Tool.from_callable` and `PreparedTool`
+accept the same options. By default output schemas describe results and
+validation is off.
+
+Set `output_schema` to override the return annotation. ProtoLink checks the JSON
+representation and returns the original Python value on success. Numeric strings
+fail a number check. Supported checks include nested objects and arrays,
+required fields, unions, nulls, enums, constants, ranges, lengths and patterns.
+`format` is descriptive. Local `$defs` references can include additional constraints.
+A missing contract, recursive reference or unsupported assertion such as
+`uniqueItems` raises a configuration error at registration. Materialize iterators
+before returning them so validation can inspect the result without consuming it.
+
+**Handle a failed check.** Look for `invalid_tool_output` in `result.error["code"]`
+and the failed receipt in `result.tool_evidence`. The diagnostic omits the returned
+value. A write may already have taken effect, so the runtime stops before the next
+task part without spending a model correction or retrying the operation.
+Failed calls cannot supply [citations](citations.md).
+
+**Repair once.** If a known data conversion is safe, pass a sync or async callback
+such as `@shop.tool(validate_output=True, repair_output=float)`. It receives the
+invalid result once. Keep the callback free of side effects. A raised exception
+or another invalid result produces `ToolOutputError`. When reloading an agent,
+reconnect callbacks with `Agent.from_dict(data, output_repairs={"get_price": float})`.
+
+**Resume a durable run.** The checkpoint tracks the enforced output schema and
+whether a repair callback is configured. Bump `execution_version` when changing the
+callback implementation. For an uncertain write, verify the external outcome first.
+`agent.reconcile(run_id, action_id, result=verified_value)` checks that value
+against the contract without invoking either callback or tool. If validation fails,
+the action stays unresolved.
+
+[Simulation](testing.md) checks the final fixture value without invoking your tool
+or its repair callback. Try `python examples/tool_contracts.py` or
+[inspect tool declarations](cli.md#inspect-tool-contracts) from the command line.
 
 ### Schema helper API
 

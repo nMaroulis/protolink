@@ -140,6 +140,15 @@ def configuration_fingerprint(agent: Any) -> str:
                 "schema": tool.input_schema,
                 "description": tool.description,
                 "capabilities": sorted(getattr(tool, "capabilities", None) or ()),
+                # Leave fingerprints for existing, unchecked tools unchanged.
+                **(
+                    {
+                        "output_schema": tool.output_schema,
+                        "repair_output": getattr(tool, "repair_output", None) is not None,
+                    }
+                    if getattr(tool, "validate_output", False) is True
+                    else {}
+                ),
                 **({"worker_binding": tool.binding} if isinstance(tool, WorkerTool) else {}),
             }
             for name, tool in agent.tools.items()
@@ -239,6 +248,7 @@ class DurableRun:
             if record.status in {"ready", "uncertain"} and task.state is TaskState.FAILED:
                 task.state = TaskState.WORKING
                 task.metadata.pop("error", None)
+                task.metadata.pop("tool_output_error", None)
             if self.parent is None:
                 budget.restore_usage(BudgetUsage.from_dict(self.data.get("usage")))
                 if aggregate := current_swarm_budget():

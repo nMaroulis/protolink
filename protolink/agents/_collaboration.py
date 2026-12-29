@@ -76,10 +76,9 @@ class Collaboration:
                 supervisor.root.discoveries.setdefault(entry.key, actor)
             return entry.to_dict()
 
-        tools = [
-            Tool.from_callable(swarm_read, capabilities=["swarm.memory.read"]),
-            Tool.from_callable(swarm_publish, capabilities=["swarm.memory.write"]),
-        ]
+        publish = Tool.from_callable(swarm_publish, capabilities=["swarm.memory.write"])
+        publish._protolink_swarm_publish = True
+        tools = [Tool.from_callable(swarm_read, capabilities=["swarm.memory.read"]), publish]
         if not self.tasks:
             return tools
 

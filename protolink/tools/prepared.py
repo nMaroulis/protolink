@@ -28,6 +28,8 @@ class PreparedTool(Tool):
         execute: Callable[[ToolExecution], Awaitable[Any]],
         capabilities: tuple[str, ...],
         name: str | None = None,
+        validate_output: bool = False,
+        repair_output: Callable[[Any], Any] | None = None,
     ) -> None:
         """Infer schemas from ``signature`` and install preparation/execution hooks."""
         template = Tool.from_callable(signature, name=name, capabilities=capabilities, action_builder=prepare)
@@ -40,6 +42,8 @@ class PreparedTool(Tool):
             func=signature,
             capabilities=capabilities,
             action_builder=prepare,
+            validate_output=validate_output,
+            repair_output=repair_output,
         )
         self._execute_prepared = execute
 
@@ -49,4 +53,4 @@ class PreparedTool(Tool):
 
     async def execute_authorized(self, execution: ToolExecution) -> Any:
         """Execute one prepared operation using its live runtime context."""
-        return await self._execute_prepared(execution)
+        return await self._checked_result(await self._execute_prepared(execution))

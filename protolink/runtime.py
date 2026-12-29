@@ -18,6 +18,7 @@ from protolink.client import AgentClient
 from protolink.core.admission import GroupLimits, _Admission, _Ticket
 from protolink.core.answers import AnswerEvent, _AnswerProjector
 from protolink.core.cancellation import TaskNotCancelableError, TaskNotFoundError, mark_task_canceled
+from protolink.core.citations import EvidenceRef, RunCitation
 from protolink.core.events import RunEvent, TaskStatusUpdateEvent
 from protolink.core.evidence import ToolEvidence, _ToolEvidenceCollector
 from protolink.core.execution import closing_stream
@@ -28,6 +29,7 @@ from protolink.core.redaction import RedactionPolicy
 from protolink.core.report import RunRecorder, RunReport
 from protolink.core.run_context import RunContext
 from protolink.core.task import Task, TaskState
+from protolink.core.tool_errors import ToolOutputError
 from protolink.discovery import Registry
 from protolink.storage.run_store import RunStore
 
@@ -95,6 +97,21 @@ class RunResult:
     output: Any
     report: RunReport
     error: dict[str, Any] | None = None
+
+    @property
+    def evidence(self) -> tuple[EvidenceRef, ...]:
+        """Return citable sources observed in this run."""
+        return self.report.evidence
+
+    @property
+    def citations(self) -> tuple[RunCitation, ...]:
+        """Return resolved claim references from the recorded final answer."""
+        return self.report.citations
+
+    @property
+    def unresolved_citations(self) -> tuple[str, ...]:
+        """Return markers that could not be linked to exactly one source."""
+        return self.report.unresolved_citations
 
     @property
     def tool_evidence(self) -> tuple[ToolEvidence, ...]:
@@ -244,7 +261,11 @@ class RunHandle:
             else:
                 error = {"code": "interrupted_stream", "message": "Remote effect unknown after stream interruption"}
         except Exception as exc:
-            error = {"code": getattr(exc, "code", type(exc).__name__), "message": str(exc)}
+            error = (
+                exc.to_dict()
+                if isinstance(exc, ToolOutputError)
+                else {"code": getattr(exc, "code", type(exc).__name__), "message": str(exc)}
+            )
             if isinstance(self.target, Agent) or not self._submitted:
                 if not self.task.is_terminal:
                     self.task.fail(str(exc))
@@ -276,10 +297,12 @@ class RunHandle:
                 error = {"code": "report_persistence_failed", "message": str(exc)}
         status = final_task.state.value if final_task is not None else "uncertain"
         if final_task is not None and final_task.state is TaskState.FAILED and error is None:
+            failure = ToolOutputError._from_metadata(final_task.metadata)
             error = {
                 "code": "task_failed",
                 "message": final_task.metadata.get("error"),
                 "blockers": final_task.metadata.get("blockers", []),
+                **(failure.to_dict() if failure is not None else {}),
             }
         output = response_content(final_task, request_ids) if final_task else None
         if final_task is not None:

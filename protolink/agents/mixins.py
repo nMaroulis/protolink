@@ -1257,6 +1257,9 @@ class AgentToolMixin(_AgentMixinBase):
         capabilities: list[str] | tuple[str, ...] | set[str] | None = None,
         action_builder: ActionBuilder | None = None,
         sync_execution: SyncExecution | None = None,
+        *,
+        validate_output: bool = False,
+        repair_output: Callable[[Any], Any] | None = None,
     ) -> Callable[[ToolCallableT], ToolCallableT]: ...
 
     def tool(
@@ -1270,6 +1273,9 @@ class AgentToolMixin(_AgentMixinBase):
         capabilities: list[str] | tuple[str, ...] | set[str] | None = None,
         action_builder: ActionBuilder | None = None,
         sync_execution: SyncExecution | None = None,
+        *,
+        validate_output: bool = False,
+        repair_output: Callable[[Any], Any] | None = None,
     ) -> ToolCallableT | Callable[[ToolCallableT], ToolCallableT]:
         """Register a function as a tool while preserving the original callable.
 
@@ -1283,6 +1289,8 @@ class AgentToolMixin(_AgentMixinBase):
             description: Human-readable purpose; defaults to the function docstring.
             input_schema: Optional JSON Schema for keyword arguments.
             output_schema: Optional JSON Schema for the return value.
+            validate_output: Check returned data against the output schema.
+            repair_output: Optionally transform an invalid value once, without rerunning the tool.
             tags: Optional discovery and presentation tags.
             examples: Optional usage examples.
             capabilities: Permission capabilities required before execution.
@@ -1310,6 +1318,8 @@ class AgentToolMixin(_AgentMixinBase):
                     capabilities=capabilities,
                     action_builder=action_builder,
                     sync_execution=sync_execution,
+                    validate_output=validate_output,
+                    repair_output=repair_output,
                 )
             )
             return func
@@ -1504,7 +1514,9 @@ class AgentToolMixin(_AgentMixinBase):
                 )
             if entry["state"] == "succeeded":
                 action = RunAction.from_dict(entry["action"])
-                if action.name != tool.name or entry.get("source_arguments") != _json(arguments):
+                if entry.get("tool_name", action.name) != tool.name or entry.get("source_arguments") != _json(
+                    arguments
+                ):
                     raise CheckpointMismatchError("Saved tool receipt does not match the pending call")
                 # The original effect can itself change resource preconditions.
                 # Reuse its authorized operation and receipt instead of preparing
@@ -1514,6 +1526,8 @@ class AgentToolMixin(_AgentMixinBase):
         if durable is not None:
             action = durable.prepare(action)
             assert durable.entry is not None
+            # An action builder may choose a display name different from the registered tool.
+            durable.entry["tool_name"] = tool.name
             durable.entry["source_arguments"] = _json(arguments)
             durable.save()
         authorization = await self.authorize_action(action, context)
@@ -1946,6 +1960,10 @@ class AgentSerializationMixin(_AgentMixinBase):
         sync_execution = getattr(tool, "sync_execution", None)
         if sync_execution is not None:
             tool_dict["sync_execution"] = sync_execution
+        if getattr(tool, "validate_output", False):
+            tool_dict["validate_output"] = True
+        if getattr(tool, "repair_output", None) is not None:
+            tool_dict["repair_output"] = {"reconnect_required": True}
         from protolink.agents.worker_tools import WorkerTool
 
         if isinstance(tool, WorkerTool):
@@ -1973,8 +1991,12 @@ class AgentSerializationMixin(_AgentMixinBase):
         return tool_dict
 
     @classmethod
-    def _deserialize_tool(cls, tool_dict: dict[str, Any]) -> BaseTool:
+    def _deserialize_tool(
+        cls, tool_dict: dict[str, Any], *, repair_output: Callable[[Any], Any] | None = None
+    ) -> BaseTool:
         """Deserialize a tool from a dictionary representation."""
+        if tool_dict.get("repair_output") and repair_output is None:
+            raise ValueError("Reconnect repair_output using Agent.from_dict(..., output_repairs={name: callback})")
         tool_type = tool_dict.get("type", "native")
         if tool_type == "worker":
             raise ValueError("Reconnect worker facades through Agent.from_dict(..., subagents=[...])")
@@ -2074,6 +2096,8 @@ class AgentSerializationMixin(_AgentMixinBase):
                 examples=tool_dict.get("examples"),
                 capabilities=tool_dict.get("capabilities"),
                 sync_execution=tool_dict.get("sync_execution"),
+                validate_output=tool_dict.get("validate_output", False),
+                repair_output=repair_output,
                 func=func,
             )
 
@@ -2544,7 +2568,8 @@ class AgentSerializationMixin(_AgentMixinBase):
                 ):
                     raise ValueError("Reconnected worker facade schema differs from its serialized contract")
                 continue
-            tool = cls._deserialize_tool(tool_dict)
+            repair = overrides.get("output_repairs", {}).get(tool_dict.get("name"))
+            tool = cls._deserialize_tool(tool_dict, repair_output=repair)
             agent.add_tool(tool)
 
         return agent

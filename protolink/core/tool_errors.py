@@ -1,9 +1,45 @@
-"""Explicit, side-effect-free tool rejection and bounded correction failures."""
+"""Tool failures, including no-change rejections and invalid post-execution results."""
 
 from __future__ import annotations
 
 import json
 from typing import Any
+
+
+class ToolOutputError(ValueError):
+    """A tool ran but its return value violated its declared output contract.
+
+    The operation may have committed effects. Only the schema diagnostic is
+    retained, never the returned value.
+    """
+
+    code = "invalid_tool_output"
+
+    def __init__(self, tool_name: str, reason: str) -> None:
+        self.tool_name = tool_name
+        self.reason = reason
+        super().__init__(tool_name, reason)
+
+    def __str__(self) -> str:
+        return f"Tool {self.tool_name!r} returned invalid output: {self.reason}"
+
+    def to_dict(self) -> dict[str, str]:
+        """Return a portable failure for run receipts."""
+        return {"code": self.code, "tool": self.tool_name, "message": str(self)}
+
+    @classmethod
+    def _from_metadata(cls, metadata: dict[str, Any]) -> ToolOutputError | None:
+        """Restore only an explicit failure recorded for the terminal task error."""
+        failure = metadata.get("tool_output_error")
+        if (
+            isinstance(failure, dict)
+            and isinstance(failure.get("tool"), str)
+            and isinstance(failure.get("reason"), str)
+        ):
+            error = cls(failure["tool"], failure["reason"])
+            if str(error) == metadata.get("error"):
+                return error
+        return None
 
 
 class ToolRejectedError(RuntimeError):

@@ -15,6 +15,7 @@ const sidebars = {
         'swarm',
         'subagents',
         'worker-execution',
+        'citations',
         'application-runtime',
         'cli',
         'devtools',

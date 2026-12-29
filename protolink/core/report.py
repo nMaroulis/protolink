@@ -11,6 +11,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from protolink.core.citations import EvidenceRef, RunCitation, collect_evidence, resolve_citations
 from protolink.core.events import InMemoryEventSink, RunEvent
 from protolink.core.evidence import ToolEvidence, collect_tool_evidence
 from protolink.core.redaction import RedactionPolicy
@@ -48,6 +49,21 @@ class RunReport:
     metadata: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: utc_now())
     validations: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+
+    @property
+    def evidence(self) -> tuple[EvidenceRef, ...]:
+        """Return citable references in completion order, including delegated actions."""
+        return collect_evidence(self)
+
+    @property
+    def citations(self) -> tuple[RunCitation, ...]:
+        """Resolve explicit [cite:...] references in the completed answer."""
+        return resolve_citations(self)[0]
+
+    @property
+    def unresolved_citations(self) -> tuple[str, ...]:
+        """Return unknown, ambiguous or claimless markers in answer order."""
+        return resolve_citations(self)[1]
 
     @property
     def tool_evidence(self) -> tuple[ToolEvidence, ...]:

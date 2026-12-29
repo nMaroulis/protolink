@@ -34,6 +34,38 @@ uv add --upgrade protolink
 
 # Release Notes
 
+## [0.8.7] - Unreleased
+
+:::note Release Summary
+
+Trace claims in a final answer back to the agents, tools and sources behind them.
+Opt individual tools into output checks so a bad response stops the run before
+another agent can rely on it. Both features work offline with the base package.
+
+:::
+
+### Added
+
+- [Cross-agent citations](citations.md) expose `evidence`, `citations` and
+  `unresolved_citations` on run results, saved reports and simulations. Link
+  a claim to a completed action, a result artifact, a ranked knowledge source
+  or a specific version of a shared swarm finding.
+- [Tool output validation](tool.md#validate-tool-outputs) checks a return annotation
+  or explicit schema with `validate_output=True`. An optional `repair_output`
+  callback can correct the data once. Invalid results produce a structured
+  `invalid_tool_output` failure without repeating the operation.
+- [`protolink doctor --tools`](cli.md#inspect-tool-contracts) checks descriptions,
+  annotations and schemas without running tool bodies. Try the offline
+  [examples](examples.md) for tool contracts and a cooperative churn investigation.
+
+### Fixed
+
+- Keep the registered tool identity when resuming a prepared action with a
+  different display name. Durable runs check the enforced output contract on
+  resume and validate externally verified results during reconciliation.
+- Preserve constraints alongside local schema references and required fields
+  in nested tool schemas. Recursive references now produce a registration error.
+
 ## [0.8.6] - 2026-12-29
 
 :::note Latest Release

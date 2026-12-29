@@ -15,12 +15,13 @@ from typing import TYPE_CHECKING, Any
 
 from protolink.core.budget import BudgetEnforcer, BudgetExceededError
 from protolink.core.cancellation import CancellationToken
+from protolink.core.citations import _source_metadata
 from protolink.core.events import EventSink, RunEvent
 from protolink.core.policy import ActionAuthorization, ActionPolicyError
 from protolink.core.run_context import RunContext
 from protolink.core.swarm_budget import current_swarm_budget
 from protolink.core.task import Task
-from protolink.core.tool_errors import ToolCorrectionLimitError, ToolRejectedError
+from protolink.core.tool_errors import ToolCorrectionLimitError, ToolOutputError, ToolRejectedError
 from protolink.utils.serialization import Serializer
 
 if TYPE_CHECKING:
@@ -240,8 +241,11 @@ async def execute_authorized_tool(tool: BaseTool, execution: ToolExecution, *, e
         if replay:
             return result
     action = execution.authorization.action
+    # A prepared action may use a domain-specific label. Keep the actual
+    # registered tool name on the receipt without mutating the authorized action.
+    identity = {"tool": tool.name} if action.name != tool.name or action.kind != "tool.call" else {}
     if emit_events:
-        await execution.emit("action.started", action=action.to_dict())
+        await execution.emit("action.started", action=action.to_dict(), **identity)
     execution.check()
     try:
         hook = getattr(tool, "execute_authorized", None)
@@ -254,7 +258,7 @@ async def execute_authorized_tool(tool: BaseTool, execution: ToolExecution, *, e
             execution.cancellation.raise_if_cancelled()
     except asyncio.CancelledError:
         if emit_events:
-            await execution.emit("action.canceled", action=action.to_dict())
+            await execution.emit("action.canceled", action=action.to_dict(), **identity)
         raise
     except ToolRejectedError as exc:
         if durable is not None:
@@ -266,12 +270,18 @@ async def execute_authorized_tool(tool: BaseTool, execution: ToolExecution, *, e
                 rejection=exc.to_dict(),
                 severity="warning",
                 summary=f"Tool '{action.name}' rejected the request; nothing changed.",
+                **identity,
             )
         raise
     except Exception as exc:
         if emit_events:
             await execution.emit(
-                "action.failed", action=action.to_dict(), error={"code": type(exc).__name__, "message": str(exc)}
+                "action.failed",
+                action=action.to_dict(),
+                error=exc.to_dict()
+                if isinstance(exc, ToolOutputError)
+                else {"code": type(exc).__name__, "message": str(exc)},
+                **identity,
             )
         raise
     if durable is not None:
@@ -280,14 +290,23 @@ async def execute_authorized_tool(tool: BaseTool, execution: ToolExecution, *, e
         # Explicit child tool calls forward their receipts to the parent.
         # Return ephemeral observations to the caller only.
         if getattr(tool, "_protolink_ephemeral_result", False):
-            await execution.emit("action.completed", action=action.to_dict(), result_omitted=True)
+            await execution.emit(
+                "action.completed",
+                action=action.to_dict(),
+                result_omitted=True,
+                **identity,
+                **_source_metadata(tool, result),
+            )
         else:
-            await execution.emit("action.completed", action=action.to_dict(), result=result)
+            await execution.emit("action.completed", action=action.to_dict(), result=result, **identity)
     return result
 
 
 async def record_task_blocker(task: Task, error: Exception) -> None:
-    """Retain machine-readable policy, budget and correction-limit failures."""
+    """Retain machine-readable execution failures across task and transport boundaries."""
+    if isinstance(error, ToolOutputError):
+        task.metadata["tool_output_error"] = {"tool": error.tool_name, "reason": error.reason}
+        return
     if isinstance(error, BudgetExceededError):
         blocker = {"code": "budget_exceeded", "decision": error.decision.to_dict()}
         event_type = "budget.exceeded"

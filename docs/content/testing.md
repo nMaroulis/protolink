@@ -194,6 +194,12 @@ Outcome assertions use `result.tool_evidence`, which can include rejections befo
 by a successful correction can produce two receipts and just one dispatch. Check `result.output` as
 well to see whether the final answer used the observation correctly.
 
+To test [cross-agent citations](citations.md), include a marker such as
+`[cite:warehouse.stock]` in the scripted answer. Check `result.citations` for the
+expected worker and `result.unresolved_citations` for unmatched markers.
+For tools with [output validation](tool.md#validate-tool-outputs), supply the final
+value in `returns=`. An invalid fixture fails the action without calling your repair function.
+
 Strict matching is always on. Unknown targets, unmatched dispatches and recording mismatches raise
 `UnexpectedCallError`, an `AssertionError` with the run available as `exc.result`. Reports carry
 `report.metadata["simulation"]` and the task carries `task.metadata["simulation"]`.

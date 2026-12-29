@@ -78,7 +78,10 @@ def collect_tool_evidence(events: Iterable[RunEvent | dict[str, Any]]) -> tuple[
 class _ToolEvidenceCollector:
     """Incrementally derive the same view used by completed run reports."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, include_values: bool = True) -> None:
+        # Citation resolution only needs identity and outcome. Avoid copying
+        # potentially large or sensitive arguments and results in that view.
+        self._include_values = include_values
         self._actions: dict[tuple[str | None, str], dict[str, Any]] = {}
         self._finished: set[tuple[str | None, str]] = set()
 
@@ -93,24 +96,27 @@ class _ToolEvidenceCollector:
         data = {**(metadata if isinstance(metadata, dict) else {}), **payload}
         action = data.get("action")
         action = action if isinstance(action, dict) else {}
-        if action.get("kind") and action["kind"] != "tool.call":
+        if action.get("kind") == "agent.call":
+            return None
+        if action.get("kind") and action["kind"] != "tool.call" and not payload.get("tool"):
             return None
         action_id = event.action_id or action.get("action_id") or data.get("action_id")
         key = (event.run_id, str(action_id or event.event_id))
         if key in self._finished:
             return None
         state = self._actions.setdefault(key, {})
-        if action.get("kind") == "tool.call":
+        if action.get("kind") == "tool.call" or payload.get("tool"):
             state["tool_name"] = action.get("name")
-            arguments = action.get("payload", {}).get("arguments")
-            if isinstance(arguments, dict):
+            body = action.get("payload")
+            arguments = body.get("arguments") if isinstance(body, dict) else None
+            if self._include_values and isinstance(arguments, dict):
                 state["arguments"] = deepcopy(arguments)
         if data.get("tool"):
             state["tool_name"] = str(data["tool"])
         arguments = data.get("args")
         # Validation failures retain their rejection details, not unvalidated
         # model input presented as if it had passed the tool's schema.
-        if isinstance(arguments, dict) and data.get("phase") != "validation":
+        if self._include_values and isinstance(arguments, dict) and data.get("phase") != "validation":
             state["arguments"] = deepcopy(arguments)
         if event.type == "action.started":
             state.setdefault("started_at", event.timestamp)
@@ -128,7 +134,7 @@ class _ToolEvidenceCollector:
         return ToolEvidence(
             tool_name=str(state["tool_name"]),
             arguments=state.get("arguments"),
-            result=deepcopy(data.get("result")),
+            result=deepcopy(data.get("result")) if self._include_values else None,
             outcome=outcome,
             run_id=event.run_id,
             task_id=event.task_id,
@@ -139,8 +145,8 @@ class _ToolEvidenceCollector:
             started_at=started_at,
             finished_at=event.timestamp,
             duration_seconds=_duration(started_at, event.timestamp),
-            result_omitted=bool(data.get("result_omitted")) or "result" not in data,
-            error=deepcopy(error) if isinstance(error, dict) else None,
+            result_omitted=not self._include_values or bool(data.get("result_omitted")) or "result" not in data,
+            error=deepcopy(error) if self._include_values and isinstance(error, dict) else None,
         )
 
 
