@@ -71,6 +71,10 @@ line break or marker becomes `citation.claim`. Adjacent markers such as
 
 ## Decide which answers to display
 
+ProtoLink reads the last part of the completed task. The answer can be a text
+or inference output from an agent or assistant message, or a `result` artifact.
+Prompts, previews, diagnostics and tool outputs cannot supply claims.
+
 - `result.evidence` lists available `EvidenceRef` records even when the answer has
   no markers. Each record exposes a `label`, agent and action, plus available run,
   task, delegation, artifact, retrieval or memory identifiers.
@@ -79,7 +83,8 @@ line break or marker becomes `citation.claim`. Adjacent markers such as
 - `result.unresolved_citations` lists incomplete markers and markers with missing
   or ambiguous sources or no claim. An unmarked answer has both citation tuples empty.
   When multiple workers reuse an action ID, cite the worker and tool by name.
-  The reference leaves `artifact_id` empty if the link is ambiguous.
+  The reference leaves `artifact_id` empty if the link is ambiguous, including
+  when multiple artifacts share the same ID.
 
 After [reconciling a durable tool call](tool.md#validate-tool-outputs), a resumed
 run can cite the verified outcome. Check `citation.reconciled` to distinguish

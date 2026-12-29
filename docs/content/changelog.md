@@ -60,6 +60,13 @@ another agent can rely on it. Both features work offline with the base package.
 
 ### Fixed
 
+- Resolve citations only from final answer text. Ignore previews and diagnostics,
+  and leave ambiguous artifact IDs unlinked.
+- Preserve checked output contracts across agent reloads. Reconnect prepared
+  tools and custom executors explicitly so their signature functions cannot
+  run in place of the authorized operation.
+- Reject checked results when distinct Python keys would overwrite each other
+  in JSON.
 - Keep prepared tool results private in inference reports unless the agent
   enables `expose_tool_results`. Each call emits one completion.
 - Check the actual return value of custom `Tool` executors before recording

@@ -806,6 +806,9 @@ representation. Calling a `Tool` directly or using a standalone, non-durable
 `agent.call_tool()` preserves the Python value. Tasks, model history, simulations
 and saved reports use the checked JSON. For Pydantic models, the inferred
 contract respects serialization aliases and excludes fields marked `exclude=True`.
+This also applies to models nested in an output field map. JSON object keys
+must remain distinct after encoding. For example, a checked result containing
+both `1` and `"1"` as keys in the same dictionary fails validation.
 
 Numeric strings fail a number check. Supported checks include nested objects and arrays,
 required fields, unions, nulls, enums, constants, ranges, lengths and patterns.
@@ -825,6 +828,14 @@ such as `@shop.tool(validate_output=True, repair_output=float)`. It receives the
 invalid result once. Keep the callback free of side effects. A raised exception
 or another invalid result produces `ToolOutputError`. When reloading an agent,
 reconnect callbacks with `Agent.from_dict(data, output_repairs={"get_price": float})`.
+
+**Reload a prepared tool.** When saving an agent, ProtoLink records the tool
+contract. For prepared tools, tools with an `action_builder` and custom
+executors, pass the configured tools back in with
+`Agent.from_dict(data, tools=[prepared_tool])`. The same option works with
+`Agent.from_yaml_string`. Reloading fails if a required tool is missing or its
+declaration differs. Re-export older configurations from the original agent
+to include this requirement.
 
 **Resume a durable run.** The checkpoint tracks the enforced output schema and
 whether a repair callback is configured. Bump `execution_version` when changing the

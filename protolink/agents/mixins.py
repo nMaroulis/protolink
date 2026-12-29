@@ -1982,6 +1982,15 @@ class AgentSerializationMixin(_AgentMixinBase):
                 "url": getattr(tool, "url", None),
                 "headers": getattr(tool, "headers", {}),
             }
+        elif isinstance(tool, Tool) and (
+            tool.action_builder is not None
+            or callable(getattr(tool, "execute_authorized", None))
+            or type(tool).prepare_action is not Tool.prepare_action
+            or type(tool).__call__ is not Tool.__call__
+        ):
+            # A prepared tool's func may only describe its signature. Importing
+            # it as a standalone function would discard preparation and dispatch.
+            tool_dict.update(type="native", reconnect_required=True)
         else:
             tool_dict["type"] = "native"
             if hasattr(tool, "func") and callable(tool.func):
@@ -2312,7 +2321,8 @@ class AgentSerializationMixin(_AgentMixinBase):
             **overrides: Override specific parameters passed to the Agent constructor.
                 First-party ``CapabilityPolicy`` configuration is restored by
                 default. An explicit ``policy`` takes precedence; custom policies
-                and approval handlers must be passed here.
+                and approval handlers must be passed here. Reconnect prepared
+                tools and custom executors with ``tools=[...]``.
         """
         card_data = overrides.get("card", data.get("card"))
         if not card_data:
@@ -2548,6 +2558,7 @@ class AgentSerializationMixin(_AgentMixinBase):
                 )
 
         tools_data = data.get("tools", [])
+        bindings = {tool.name: tool for tool in overrides.get("tools") or () if isinstance(tool, Tool)}
         for tool_dict in tools_data:
             if agent.context_policy is not None and tool_dict.get("name") == "read_context_artifact":
                 continue
@@ -2567,6 +2578,15 @@ class AgentSerializationMixin(_AgentMixinBase):
                     "output_schema"
                 ):
                     raise ValueError("Reconnected worker facade schema differs from its serialized contract")
+                continue
+            if tool_dict.get("type") == "native" and tool_dict.get("reconnect_required"):
+                name = tool_dict["name"]
+                bound = bindings.get(name)
+                if bound is None:
+                    raise ValueError(f"Reconnect tool {name!r} using Agent.from_dict(..., tools=[...])")
+                if agent._serialize_tool(bound) != tool_dict:
+                    raise ValueError(f"Reconnected tool {name!r} differs from its serialized contract")
+                agent.add_tool(bound)
                 continue
             repair = overrides.get("output_repairs", {}).get(tool_dict.get("name"))
             tool = cls._deserialize_tool(tool_dict, repair_output=repair)

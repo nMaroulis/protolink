@@ -74,11 +74,15 @@ def collect_evidence(report: RunReport) -> tuple[EvidenceRef, ...]:
     """Index actual tool receipts and completed consultations, including forwarded child events."""
     items = (report.final_task or {}).get("artifacts")
     artifacts: dict[str, set[str]] = defaultdict(set)
+    artifact_counts: Counter[str] = Counter()
     for item in items if isinstance(items, list) else []:
-        if not isinstance(item, dict) or item.get("kind") not in ("action_result", "result"):
+        if not isinstance(item, dict):
             continue
         action_id, artifact_id = item.get("action_id"), item.get("id")
-        if isinstance(action_id, str) and isinstance(artifact_id, str) and artifact_id:
+        if not isinstance(artifact_id, str) or not artifact_id:
+            continue
+        artifact_counts[artifact_id] += 1
+        if isinstance(action_id, str) and item.get("kind") in ("action_result", "result"):
             artifacts[action_id].add(artifact_id)
     collector = _ToolEvidenceCollector(include_values=False)
     completions: dict[tuple[str | None, str], tuple[str, str]] = {}
@@ -158,7 +162,9 @@ def collect_evidence(report: RunReport) -> tuple[EvidenceRef, ...]:
         # workers reused an ID or multiple results claim the same action.
         candidates = artifacts.get(source.action_id)
         if action_counts[source.action_id] == 1 and candidates and len(candidates) == 1:
-            source = replace(source, artifact_id=next(iter(candidates)))
+            artifact_id = next(iter(candidates))
+            if artifact_counts[artifact_id] == 1:
+                source = replace(source, artifact_id=artifact_id)
         positions[source.label] += 1
         if counts[source.label] > 1:
             source = replace(source, label=f"{source.label}#{positions[source.label]}")
@@ -172,6 +178,7 @@ def collect_evidence(report: RunReport) -> tuple[EvidenceRef, ...]:
 
 def resolve_citations(report: RunReport) -> tuple[tuple[RunCitation, ...], tuple[str, ...]]:
     """Read only the recorded final answer. Never parse prompts, intermediate text or tool outputs."""
+    from protolink.core.message import Message
     from protolink.core.task import Task
 
     final = report.final_task
@@ -179,13 +186,19 @@ def resolve_citations(report: RunReport) -> tuple[tuple[RunCitation, ...], tuple
         return (), ()
     try:
         task = Task.from_dict(final)
-        if getattr(task.get_last_item(), "role", None) in {"user", "system"}:
+        item = task.get_last_item()
+        if isinstance(item, Message) and item.role not in {"agent", "assistant"}:
             return (), ()
         part = task.get_last_part()
+        if part is None or part.type not in {"infer_output", "text"}:
+            return (), ()
+        # Use the same result boundary as Task callers. Previews and diagnostics
+        # can carry text or inference parts without being an answer.
+        answer = task.get_output()
     except (KeyError, TypeError, ValueError, AttributeError):
         # A redacted report may no longer contain a complete task.
         return (), ()
-    if part is None or part.type != "infer_output" or not isinstance(part.content, str) or "[cite:" not in part.content:
+    if not isinstance(answer, str) or "[cite:" not in answer:
         return (), ()
     index = defaultdict(list)
     for ref in collect_evidence(report):
@@ -200,8 +213,8 @@ def resolve_citations(report: RunReport) -> tuple[tuple[RunCitation, ...], tuple
     citations, unresolved = [], []
     previous = 0
     claim = ""
-    for match in _MARKER.finditer(part.content):
-        fragment = part.content[previous : match.start()]
+    for match in _MARKER.finditer(answer):
+        fragment = answer[previous : match.start()]
         if fragment.strip():
             claim = _BOUNDARY.split(fragment.strip())[-1].strip()
         elif "\n" in fragment:

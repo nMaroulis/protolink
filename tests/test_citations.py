@@ -230,6 +230,41 @@ def test_ambiguous_identifiers_do_not_link_unrelated_artifacts():
     data = task.to_dict()
     data["artifacts"].insert(0, {**data["artifacts"][0], "id": "second"})
     assert RunReport.from_events(report.events, final_task=data).evidence[0].artifact_id is None
+    # Two artifacts may also share an ID after redaction, even with only one
+    # completed tool. The name still resolves but the artifact alias cannot.
+    data["artifacts"][0].update(id="record", action_id="unrelated")
+    duplicate = RunReport.from_events(report.events, final_task=data)
+    assert duplicate.citations[0].artifact_id is None
+    assert duplicate.unresolved_citations == ("[cite:artifact:record]",)
+
+
+@pytest.mark.parametrize("kind", ["result", "preview", "diagnostic", "action_result"])
+@pytest.mark.parametrize("part_type", ["text", "infer_output"])
+def test_only_final_result_artifacts_supply_answer_text(kind, part_type):
+    answer = "Available [cite:shop.stock]. Unknown [cite:missing]."
+    task = Task.create_infer("check")
+    task.begin()
+    task.add_artifact(Artifact(kind=kind, parts=[Part(type=part_type, content=answer)]))
+    task.update_state("completed")
+    event = RunEvent(type="action.completed", action_id="one", agent_name="shop", payload={"tool": "stock"})
+    report = RunReport.from_events([event], final_task=task.to_dict())
+    if kind == "result":
+        assert [c.claim for c in report.citations] == ["Available"]
+        assert report.unresolved_citations == ("[cite:missing]",)
+    else:
+        assert not report.citations and not report.unresolved_citations
+
+
+@pytest.mark.parametrize("role", ["agent", "assistant", "user", "system", "tool"])
+def test_only_agent_messages_can_supply_answer_citations(role):
+    task = Task.create_infer("check")
+    task.begin()
+    task.add_message(Message(role=role).add_text("Available [cite:shop.stock]."))
+    task.update_state("completed")
+    event = RunEvent(type="action.completed", action_id="one", agent_name="shop", payload={"tool": "stock"})
+    report = RunReport.from_events([event], final_task=task.to_dict())
+    assert bool(report.citations) == (role in {"agent", "assistant"})
+    assert not report.unresolved_citations
 
 
 def test_claimless_truncated_and_request_markers_cannot_create_citations():

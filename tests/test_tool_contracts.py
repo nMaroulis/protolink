@@ -23,6 +23,7 @@ from protolink import (
     ToolOutputError,
 )
 from protolink.cli import main as cli
+from protolink.core.durable import configuration_fingerprint
 from protolink.llms import MockLLM
 from protolink.testing import Simulation, agent_call, tool_call
 from protolink.tools.prepared import PreparedTool
@@ -31,6 +32,59 @@ from protolink.tools.prepared import PreparedTool
 def reading() -> int:
     """Get the latest counter."""
     return "not an integer"
+
+
+class Quote(BaseModel):
+    amount: int = Field(serialization_alias="price")
+    note: str = Field(exclude=True)
+
+
+def quote() -> Quote:
+    return Quote(amount=7, note="supplier-private")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "schema", [None, {"$defs": {"quote": Quote.model_json_schema(mode="serialization")}, "$ref": "#/$defs/quote"}]
+)
+async def test_checked_output_contract_is_stable_when_reloading_an_agent(tmp_path, schema):
+    tool = Tool.from_callable(quote, output_schema=schema, validate_output=True)
+    agent = Agent(name="shop", tools=[tool], durability=tmp_path / "runs.db")
+    result = await agent.start_run(Task.create_tool_call("quote", {})).result()
+    restored = Agent.from_dict(json.loads(json.dumps(agent.to_dict())))
+    assert restored.tools["quote"].output_schema == agent.tools["quote"].output_schema
+    assert configuration_fingerprint(restored) == configuration_fingerprint(agent)
+    assert await restored.resume(result.report.context.run_id) == {"price": 7}
+    assert await restored.call_tool("quote") == {"price": 7}
+
+
+@pytest.mark.asyncio
+async def test_nested_output_field_maps_use_serialization_aliases():
+    tool = Tool.from_callable(
+        lambda: {"offer": {"quote": quote()}},
+        name="offers",
+        output_schema={"offer": {"quote": Quote}},
+        validate_output=True,
+    )
+    result = await Agent(name="shop", tools=[tool]).start_run(Task.create_tool_call("offers", {})).result()
+    assert result.output == {"offer": {"quote": {"price": 7}}}
+    assert "supplier-private" not in json.dumps(result.report.to_dict())
+
+
+@pytest.mark.asyncio
+async def test_checked_results_cannot_silently_lose_colliding_json_keys():
+    def prices() -> dict:
+        return {"offers": [{1: "private-first", "1": "private-second"}]}
+
+    result = (
+        await Agent(name="shop", tools=[Tool.from_callable(prices, validate_output=True)])
+        .start_run(Task.create_tool_call("prices", {}))
+        .result()
+    )
+    assert result.error["code"] == "invalid_tool_output" and not result.evidence
+    assert "private-" not in json.dumps(result.report.to_dict())
+    valid = {1: "one", 2: "two"}
+    assert await Tool.from_callable(lambda: valid, output_schema=dict[int, str], validate_output=True)() is valid
 
 
 @pytest.mark.asyncio
@@ -303,6 +357,35 @@ async def test_prepared_execution_validates_the_authorized_return():
     result = await Agent(name="meter", tools=[tool]).start_run(Task.create_tool_call("reading", {})).result()
     assert result.status == "failed"
     assert result.tool_evidence[0].error["code"] == "invalid_tool_output"
+
+
+@pytest.mark.asyncio
+async def test_reloading_a_prepared_tool_never_dispatches_its_signature():
+    calls = []
+
+    def prepare(args, context):
+        calls.append("prepare")
+        return RunAction(kind="meter.read", name="sample", payload={"arguments": args})
+
+    async def execute(execution):
+        calls.append("execute")
+        return 7
+
+    def make(checked):
+        return PreparedTool(
+            reading, prepare=prepare, execute=execute, capabilities=("meter.read",), validate_output=checked
+        )
+
+    tool = make(checked=True)
+    data = json.loads(json.dumps(Agent(name="meter", tools=[tool]).to_dict()))
+    assert "func_path" not in data["tools"][0]
+    with pytest.raises(ValueError, match="Reconnect tool"):
+        Agent.from_dict(data)
+    with pytest.raises(ValueError, match="contract"):
+        Agent.from_dict(data, tools=[make(checked=False)])
+    restored = Agent.from_dict(data, tools=[tool])
+    assert await restored.call_tool("reading") == 7
+    assert calls == ["prepare", "execute"]
 
 
 @pytest.mark.asyncio

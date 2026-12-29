@@ -250,6 +250,12 @@ def normalize_schema(schema: Any, title: str | None = None) -> dict[str, Any]:
     - Pydantic models and Python type annotations.
     - Legacy flat maps such as ``{"city": str}`` or ``{"city": {"type": "string", "required": True}}``.
     """
+    return _normalize_schema(schema, title, mode="validation")
+
+
+def _normalize_schema(
+    schema: Any, title: str | None = None, *, mode: typing.Literal["validation", "serialization"]
+) -> dict[str, Any]:
     if schema is None:
         return _with_title(
             {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
@@ -278,9 +284,9 @@ def normalize_schema(schema: Any, title: str | None = None) -> dict[str, Any]:
                 if isinstance(prop_schema.get("required"), bool):
                     required_flag = prop_schema.pop("required")
                 if not _looks_like_json_schema(prop_schema):
-                    prop_schema = normalize_schema(prop_schema)
+                    prop_schema = _normalize_schema(prop_schema, mode=mode)
             else:
-                prop_schema = _annotation_to_schema(definition)
+                prop_schema = _annotation_to_schema(definition, mode=mode)
 
             if required_flag is None:
                 required_flag = "default" not in prop_schema
@@ -298,7 +304,7 @@ def normalize_schema(schema: Any, title: str | None = None) -> dict[str, Any]:
             title,
         )
 
-    return _with_title(_annotation_to_schema(schema), title)
+    return _with_title(_annotation_to_schema(schema, mode=mode), title)
 
 
 def infer_input_schema(func: Callable[..., Any], *, title: str) -> dict[str, Any]:
@@ -564,14 +570,22 @@ def _check_output_constraints(value: Any, schema: dict[str, Any], path: str) -> 
 
 def normalize_output_schema(schema: Any, *, title: str, validate: bool) -> dict[str, Any]:
     """Keep malformed JSON Schema declarations out of the legacy field-map path."""
-    if validate and not isinstance(schema, dict):
-        return _with_title(_annotation_to_schema(schema, mode="serialization"), title)
-    if validate and isinstance(schema, dict):
-        if not schema:
-            raise ValueError("output needs a concrete return annotation or output_schema")
-        if isinstance(schema.get("type"), (str, list)) and not _looks_like_json_schema(schema):
-            raise ValueError("output has an invalid schema type")
-    return normalize_schema(schema, title=title)
+    if not validate:
+        return normalize_schema(schema, title=title)
+    # Apply the same object defaults on registration and reload. Otherwise
+    # serializing an inferred contract changes the durable execution fingerprint.
+    if not isinstance(schema, dict):
+        schema = _annotation_to_schema(schema, mode="serialization")
+    elif "$ref" in schema:
+        # A root reference can hide the object type until it is resolved.
+        schema = _inline_refs(schema)
+        if not isinstance(schema, dict) or not _looks_like_json_schema(schema):
+            raise ValueError("output reference must resolve to a concrete schema")
+    if not schema:
+        raise ValueError("output needs a concrete return annotation or output_schema")
+    if isinstance(schema.get("type"), (str, list)) and not _looks_like_json_schema(schema):
+        raise ValueError("output has an invalid schema type")
+    return _normalize_schema(schema, title, mode="serialization")
 
 
 _BOUNDS = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
@@ -653,6 +667,12 @@ def _check_materialized(name: str, value: Any) -> None:
             _check_materialized(name, value.model_extra)
         value = vars(value)
     if isinstance(value, dict):
+        # JSON object keys are strings. Encoding {1: a, "1": b} would silently
+        # discard one value before validation, including in a nested result.
+        if any(not isinstance(key, str) for key in value):
+            encoded_keys = to_jsonable_python(dict.fromkeys(value))
+            if len(encoded_keys) != len(value):
+                raise ToolOutputError(name, "output contains duplicate JSON object keys")
         for item in value.values():
             _check_materialized(name, item)
     elif isinstance(value, (list, tuple, set, frozenset)):
